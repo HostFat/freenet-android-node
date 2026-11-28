@@ -46,10 +46,11 @@ class SiteActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_site)
-        val url = intent.getStringExtra(EXTRA_URL) ?: run {
+        val rawUrl = intent.getStringExtra(EXTRA_URL) ?: run {
             finish()
             return
         }
+        val url = FreenetOpenLink.toLocalUrl(rawUrl) ?: rawUrl
         val initialUri = runCatching { Uri.parse(url) }.getOrNull()
         if (initialUri == null || !isAllowedLoopbackUri(initialUri)) {
             finish()
@@ -136,6 +137,11 @@ class SiteActivity : ComponentActivity() {
                 if (isAllowedLoopbackUri(uri)) {
                     return false
                 }
+                val localUrl = FreenetOpenLink.toLocalUrl(uri)
+                if (localUrl != null) {
+                    view.loadUrl(localUrl)
+                    return true
+                }
                 if (request.hasGesture() && isHttpOrHttps(uri)) {
                     runCatching { startActivity(Intent(Intent.ACTION_VIEW, uri)) }
                 }
@@ -216,8 +222,10 @@ class SiteActivity : ComponentActivity() {
                         request: WebResourceRequest,
                     ): Boolean {
                         val uri = request.url
+                        val localUrl = FreenetOpenLink.toLocalUrl(uri)
                         when {
                             isAllowedLoopbackUri(uri) -> view.loadUrl(uri.toString())
+                            localUrl != null -> view.loadUrl(localUrl)
                             isHttpOrHttps(uri) -> runCatching {
                                 startActivity(Intent(Intent.ACTION_VIEW, uri))
                             }

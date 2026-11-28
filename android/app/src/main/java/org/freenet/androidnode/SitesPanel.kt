@@ -212,12 +212,15 @@ internal fun SitesPanel(
                     ) {
                         OutlinedButton(
                             onClick = {
-                                if (!site.url.startsWith(LOOPBACK_PREFIX)) {
-                                    openInBrowser(site)
+                                val targetSite = FreenetOpenLink.toLocalUrl(site.url)
+                                    ?.let { site.copy(url = it) }
+                                    ?: site
+                                if (!targetSite.url.startsWith(LOOPBACK_PREFIX)) {
+                                    openInBrowser(targetSite)
                                 } else if (!nodeConnected) {
-                                    pendingSite = site
+                                    pendingSite = targetSite
                                 } else {
-                                    handleOpen(site)
+                                    handleOpen(targetSite)
                                 }
                             },
                             modifier = Modifier.weight(1f),

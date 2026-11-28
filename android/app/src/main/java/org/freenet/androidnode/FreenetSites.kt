@@ -104,7 +104,7 @@ internal object FreenetSites {
         url: String,
         viewer: SiteViewer = SiteViewer.INHERIT,
     ): List<FreenetSite> {
-        val clean = url.trim()
+        val clean = FreenetOpenLink.toLocalUrl(url) ?: url.trim()
         if (clean.isBlank()) return load(context)
         if (load(context).any { it.url == clean }) return load(context)
         val custom = customSites(context).toMutableList()
@@ -120,7 +120,7 @@ internal object FreenetSites {
         url: String,
         viewer: SiteViewer,
     ): List<FreenetSite> {
-        val clean = url.trim()
+        val clean = FreenetOpenLink.toLocalUrl(url) ?: url.trim()
         if (clean.isBlank()) return load(context)
         val cleanName = name.trim().ifBlank { clean }
         val current = load(context)

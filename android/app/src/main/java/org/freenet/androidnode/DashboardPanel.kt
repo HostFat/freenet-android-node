@@ -162,6 +162,25 @@ private class LoopbackDashboardClient(
     }
 
     override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest): Boolean {
+        if (request.isForMainFrame && request.hasGesture()) {
+            val localUrl = FreenetOpenLink.toLocalUrl(request.url)
+            val context = view?.context
+            if (localUrl != null && context != null) {
+                val result = runCatching {
+                    if (FreenetSites.openWith(context) == OpenWith.BROWSER) {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(localUrl)))
+                    } else {
+                        context.startActivity(
+                            SiteActivity.intent(context, FreenetSite("", localUrl)),
+                        )
+                    }
+                }
+                if (result.isFailure) {
+                    onError("No browser is available to open this link")
+                }
+                return true
+            }
+        }
         if (shouldOpenInExternalBrowser(request.url, request.isForMainFrame, request.hasGesture())) {
             val result = runCatching {
                 view?.context?.startActivity(Intent(Intent.ACTION_VIEW, request.url))

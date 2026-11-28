@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Network data now defaults to Any validated network, so the node can also run on cellular and metered Wi-Fi without extra setup. You can switch back to Unmetered in the menu at any time."
+        "Freenet share links (https://freenet.org/open#...) now open directly on your local node inside the built-in browser, skipping freenet.org/open."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
