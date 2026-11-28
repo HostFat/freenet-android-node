@@ -113,6 +113,42 @@ internal fun versionFromReleaseLocation(location: String): SemVer? {
     return SemVer.parse(tag)
 }
 
+internal data class AtomRelease(
+    val version: SemVer,
+    val htmlUrl: String?,
+)
+
+private val ATOM_ENTRY_REGEX = Regex("""<entry\b[^>]*>(.*?)</entry>""", RegexOption.DOT_MATCHES_ALL)
+private val ATOM_LINK_HREF_REGEX = Regex("""<link\b[^>]*\bhref="([^"]+)"""")
+private val ATOM_TITLE_REGEX = Regex("""<title\b[^>]*>([^<]+)</title>""")
+
+/**
+ * Parses GitHub's `/releases.atom` feed and returns the highest SemVer entry.
+ * Used as a lightweight, non-rate-limited fallback when `api.github.com`
+ * rejects unauthenticated pre-release checks with HTTP 403/429.
+ */
+internal fun parseNewestReleaseFromAtom(xml: String): AtomRelease? {
+    var best: AtomRelease? = null
+    for (entryMatch in ATOM_ENTRY_REGEX.findAll(xml)) {
+        val entry = entryMatch.groupValues[1]
+        val rawLink = ATOM_LINK_HREF_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim()
+            ?.ifBlank { null }
+        val title = ATOM_TITLE_REGEX.find(entry)?.groupValues?.getOrNull(1)?.trim()
+            ?.ifBlank { null }
+        val version = rawLink?.let(::versionFromReleaseLocation)
+            ?: title?.let(SemVer::parse)
+            ?: continue
+        val htmlUrl = rawLink?.takeIf {
+            it.startsWith("https://", ignoreCase = true) ||
+                it.startsWith("http://", ignoreCase = true)
+        }
+        if (best == null || version > best.version) {
+            best = AtomRelease(version = version, htmlUrl = htmlUrl)
+        }
+    }
+    return best
+}
+
 internal fun effectiveInstalledAppVersion(installedApp: SemVer?, installedCore: SemVer?): SemVer? {
     val app = installedApp ?: return installedCore
     return if (app == SemVer(0, 1, 1)) installedCore else app

@@ -132,12 +132,12 @@ internal object UpdateCheckRepository {
 
     private fun fetchGithubReleases(includePrereleases: Boolean): WorkerReleases {
         val core = if (includePrereleases) {
-            fetchNewestRelease(CORE_RELEASES_API, includePrereleases)
+            fetchNewestRelease(CORE_RELEASES_API, CORE_RELEASES_ATOM, includePrereleases)
         } else {
             fetchLatestRelease(UpdateUrls.CORE_RELEASES_PAGE)
         }
         val app = if (includePrereleases) {
-            fetchNewestRelease(APK_RELEASES_API, includePrereleases)
+            fetchNewestRelease(APK_RELEASES_API, APK_RELEASES_ATOM, includePrereleases)
         } else {
             fetchLatestRelease(UpdateUrls.APK_RELEASES_PAGE)
         }
@@ -233,7 +233,26 @@ internal object UpdateCheckRepository {
         }
     }
 
-    private fun fetchNewestRelease(apiUrl: String, includePrereleases: Boolean): GithubRelease {
+    private fun fetchNewestRelease(
+        apiUrl: String,
+        atomUrl: String,
+        includePrereleases: Boolean,
+    ): GithubRelease {
+        val apiResult = runCatching {
+            fetchNewestReleaseFromApi(apiUrl, includePrereleases)
+        }
+        apiResult.getOrNull()?.let { return it }
+        if (includePrereleases) {
+            val atomResult = runCatching { fetchNewestReleaseFromAtom(atomUrl) }
+            atomResult.getOrNull()?.let { return it }
+        }
+        throw apiResult.exceptionOrNull() ?: IOException("No release found")
+    }
+
+    private fun fetchNewestReleaseFromApi(
+        apiUrl: String,
+        includePrereleases: Boolean,
+    ): GithubRelease {
         val connection = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 15_000
             readTimeout = 15_000
@@ -267,6 +286,30 @@ internal object UpdateCheckRepository {
                 }
             }
             return best ?: throw IOException("No release found")
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun fetchNewestReleaseFromAtom(atomUrl: String): GithubRelease {
+        val connection = (URL(atomUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = 15_000
+            readTimeout = 15_000
+            useCaches = false
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", "application/atom+xml, application/xml, text/xml")
+        }
+        try {
+            val code = connection.responseCode
+            if (code !in 200..299) {
+                throw IOException("GitHub Atom feed returned HTTP $code")
+            }
+            val body = connection.inputStream.bufferedReader().use {
+                readBoundedText(it, MAX_API_CHARS)
+            }
+            val parsed = parseNewestReleaseFromAtom(body)
+                ?: throw IOException("No release found in GitHub Atom feed")
+            return GithubRelease(version = parsed.version, htmlUrl = parsed.htmlUrl)
         } finally {
             connection.disconnect()
         }
@@ -346,9 +389,13 @@ internal object UpdateCheckRepository {
     private const val AUTO_CHECK_MS = 24L * 60L * 60L * 1000L
     private const val JITTER_MS = 6L * 60L * 60L * 1000L
     private const val CORE_RELEASES_API =
-        "https://api.github.com/repos/freenet/freenet-core/releases?per_page=30"
+        "https://api.github.com/repos/freenet/freenet-core/releases?per_page=10"
     private const val APK_RELEASES_API =
-        "https://api.github.com/repos/HostFat/freenet-android-node/releases?per_page=30"
+        "https://api.github.com/repos/HostFat/freenet-android-node/releases?per_page=10"
+    private const val CORE_RELEASES_ATOM =
+        "https://github.com/freenet/freenet-core/releases.atom"
+    private const val APK_RELEASES_ATOM =
+        "https://github.com/HostFat/freenet-android-node/releases.atom"
     private const val USER_AGENT = "freenet-android-node"
     private const val CHANNEL_ID = "freenet_apk_updates"
     private const val NOTIFICATION_ID = 7510

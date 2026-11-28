@@ -175,4 +175,36 @@ class UpdateCheckTest {
         assertEquals(UpdateKind.CoreOnly, fromPeers.kind)
         assertEquals(true, fromPeers.message?.contains("peers"))
     }
+
+    @Test
+    fun parsesNewestSemVerFromGithubAtomFeedAndSkipsNonVersionTags() {
+        val xml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/HostFat/freenet-android-node/releases/tag/archive%2Ftest-nearby-share"/>
+                <title>archive/test-nearby-share</title>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/HostFat/freenet-android-node/releases/tag/v0.2.167"/>
+                <title>v0.2.167</title>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/HostFat/freenet-android-node/releases/tag/v0.2.167.1"/>
+                <title>v0.2.167.1</title>
+              </entry>
+              <entry>
+                <link rel="alternate" type="text/html" href="https://github.com/HostFat/freenet-android-node/releases/tag/v0.2.166.2"/>
+                <title>v0.2.166.2</title>
+              </entry>
+            </feed>
+        """.trimIndent()
+        val parsed = parseNewestReleaseFromAtom(xml)
+        assertEquals(SemVer(0, 2, 167, 1), parsed?.version)
+        assertEquals(
+            "https://github.com/HostFat/freenet-android-node/releases/tag/v0.2.167.1",
+            parsed?.htmlUrl,
+        )
+        assertNull(parseNewestReleaseFromAtom("<feed><entry><title>main</title></entry></feed>"))
+    }
 }
