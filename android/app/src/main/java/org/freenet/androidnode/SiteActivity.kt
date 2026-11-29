@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Message
+import android.os.SystemClock
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
@@ -63,6 +64,8 @@ class SiteActivity : ComponentActivity() {
     private var popup: WebView? = null
     private var activeJsDialog: AlertDialog? = null
     private var activeJsResult: JsResult? = null
+    private var lastSubframeRecoveryUrl: String? = null
+    private var lastSubframeRecoveryElapsedMs: Long = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -71,7 +74,7 @@ class SiteActivity : ComponentActivity() {
             finish()
             return
         }
-        val url = FreenetOpenLink.toLocalUrl(rawUrl) ?: rawUrl
+        val url = normalizeContractUrl(FreenetOpenLink.toLocalUrl(rawUrl) ?: rawUrl)
         val initialUri = runCatching { Uri.parse(url) }.getOrNull()
         if (initialUri == null || !isAllowedLoopbackUri(initialUri)) {
             finish()
@@ -203,16 +206,32 @@ class SiteActivity : ComponentActivity() {
                 view: WebView,
                 request: WebResourceRequest,
             ): Boolean {
-                if (!request.isForMainFrame) return false
                 val uri = request.url
+                if (!request.isForMainFrame) {
+                    val promoted = unsandboxedContractRootToTopLevel(uri?.toString())
+                    if (promoted != null) {
+                        onStartingNavigation(promoted)
+                        view.loadUrl(promoted)
+                        return true
+                    }
+                    return false
+                }
                 if (isAllowedLoopbackUri(uri)) {
-                    onStartingNavigation(uri.toString())
+                    val rawTarget = uri.toString()
+                    val normalizedTarget = normalizeContractUrl(rawTarget)
+                    if (normalizedTarget != rawTarget) {
+                        onStartingNavigation(normalizedTarget)
+                        view.loadUrl(normalizedTarget)
+                        return true
+                    }
+                    onStartingNavigation(rawTarget)
                     return false
                 }
                 val localUrl = FreenetOpenLink.toLocalUrl(uri)
                 if (localUrl != null) {
-                    onStartingNavigation(localUrl)
-                    view.loadUrl(localUrl)
+                    val normalized = normalizeContractUrl(localUrl)
+                    onStartingNavigation(normalized)
+                    view.loadUrl(normalized)
                     return true
                 }
                 if (request.hasGesture() && isHttpOrHttps(uri)) {
@@ -309,6 +328,29 @@ class SiteActivity : ComponentActivity() {
                     )
                     statusView.visibility = View.VISIBLE
                     updateSiteActions()
+                    return
+                }
+                val recoveryUrl = blockedSubframeRecoveryUrl(
+                    requestUrl = request.url?.toString(),
+                    errorDescription = error.description?.toString(),
+                    isForMainFrame = request.isForMainFrame,
+                )
+                if (recoveryUrl != null) {
+                    val now = SystemClock.elapsedRealtime()
+                    val recentlyRecovered = recoveryUrl == lastSubframeRecoveryUrl &&
+                        (now - lastSubframeRecoveryElapsedMs) < SUBFRAME_RECOVERY_COOLDOWN_MS
+                    if (!recentlyRecovered) {
+                        lastSubframeRecoveryUrl = recoveryUrl
+                        lastSubframeRecoveryElapsedMs = now
+                        Log.w(TAG, "Recovering blocked subframe via top-level load: $recoveryUrl")
+                        beginLoading(
+                            targetUrl = recoveryUrl,
+                            showOverlay = true,
+                            overlayAlpha = FULL_OVERLAY_ALPHA,
+                            updateHeaderTitle = isDifferentContract(currentUrl, recoveryUrl),
+                        )
+                        view.loadUrl(recoveryUrl)
+                    }
                 }
             }
 
@@ -447,13 +489,14 @@ class SiteActivity : ComponentActivity() {
                         val localUrl = FreenetOpenLink.toLocalUrl(uri)
                         when {
                             isAllowedLoopbackUri(uri) -> {
-                                val target = uri.toString()
+                                val target = normalizeContractUrl(uri.toString())
                                 onStartingNavigation(target)
                                 view.loadUrl(target)
                             }
                             localUrl != null -> {
-                                onStartingNavigation(localUrl)
-                                view.loadUrl(localUrl)
+                                val target = normalizeContractUrl(localUrl)
+                                onStartingNavigation(target)
+                                view.loadUrl(target)
                             }
                             isHttpOrHttps(uri) -> runCatching {
                                 startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -681,10 +724,18 @@ class SiteActivity : ComponentActivity() {
         private const val MENU_CLOSE = 2
         private const val FULL_OVERLAY_ALPHA = 1f
         private const val REFRESH_OVERLAY_ALPHA = 0.88f
+        private const val SUBFRAME_RECOVERY_COOLDOWN_MS = 5_000L
         private const val LOOPBACK_ORIGIN = "http://127.0.0.1:7509"
         private val CONTRACT_ROOT = Regex(
             """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+)(?:/|$|[?#])""",
         )
+        private val CONTRACT_NO_SLASH_ROOT = Regex(
+            """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+)([?#].*)?$""",
+        )
+        private val CONTRACT_EXACT_ROOT = Regex(
+            """^http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+/?(?:[?#].*)?$""",
+        )
+        private val SHELL_INTERNAL_PARAMS = setOf("__sandbox", "authtoken", "_freload")
 
         /**
          * Android WebView does not implement browser Web Notifications UI; calling
@@ -761,6 +812,52 @@ class SiteActivity : ComponentActivity() {
             if (url.isNullOrBlank()) return null
             val prefix = CONTRACT_ROOT.find(url)?.groupValues?.getOrNull(1) ?: return null
             return "$prefix/"
+        }
+
+        internal fun normalizeContractUrl(url: String): String {
+            val match = CONTRACT_NO_SLASH_ROOT.matchEntire(url) ?: return url
+            return "${match.groupValues[1]}/${match.groupValues[2]}"
+        }
+
+        internal fun stripShellQueryParams(url: String): String {
+            val hashIdx = url.indexOf('#')
+            val beforeHash = if (hashIdx >= 0) url.substring(0, hashIdx) else url
+            val hash = if (hashIdx >= 0) url.substring(hashIdx) else ""
+            val queryIdx = beforeHash.indexOf('?')
+            if (queryIdx < 0) return normalizeContractUrl(url)
+            val base = beforeHash.substring(0, queryIdx)
+            val query = beforeHash.substring(queryIdx + 1)
+            val kept = query.split('&').filter { pair ->
+                if (pair.isEmpty()) return@filter false
+                val rawKey = pair.substringBefore('=').lowercase()
+                rawKey !in SHELL_INTERNAL_PARAMS
+            }
+            val rebuilt = if (kept.isEmpty()) base + hash else "$base?${kept.joinToString("&")}$hash"
+            return normalizeContractUrl(rebuilt)
+        }
+
+        internal fun unsandboxedContractRootToTopLevel(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            if (!CONTRACT_EXACT_ROOT.matches(url)) return null
+            val beforeHash = url.substringBefore('#')
+            val query = if ('?' in beforeHash) beforeHash.substringAfter('?') else ""
+            val hasSandbox = query.split('&').any { it.equals("__sandbox=1", ignoreCase = true) }
+            if (hasSandbox) return null
+            return stripShellQueryParams(url)
+        }
+
+        internal fun blockedSubframeRecoveryUrl(
+            requestUrl: String?,
+            errorDescription: String?,
+            isForMainFrame: Boolean,
+        ): String? {
+            if (isForMainFrame) return null
+            if (requestUrl.isNullOrBlank()) return null
+            if (errorDescription?.contains("ERR_BLOCKED_BY_RESPONSE", ignoreCase = true) != true) {
+                return null
+            }
+            if (contractRoot(requestUrl) == null) return null
+            return stripShellQueryParams(requestUrl)
         }
 
         internal fun isSameDocumentFragmentNavigation(

@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "The built-in browser now shows immediate loading feedback (progress bar, stop button, and loading overlay with spinner) and prevents hangs when sites request browser notifications or permissions."
+        "The built-in browser now shows immediate loading feedback, prevents hangs when sites request browser notifications, and recovers automatically if a Freenet iframe hits ERR_BLOCKED_BY_RESPONSE on back navigation."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
