@@ -20,6 +20,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
@@ -34,13 +35,20 @@ class SiteActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var titleView: TextView
     private lateinit var statusView: TextView
+    private lateinit var progressBar: ProgressBar
+    private lateinit var loadingOverlay: View
+    private lateinit var loadingLabelView: TextView
     private lateinit var backButton: Button
     private lateinit var forwardButton: Button
+    private lateinit var refreshButton: Button
     private var currentUrl = ""
     private var pageTitle = ""
+    private var lastLoadedTitle = ""
     private var pageLoaded = false
+    private var isLoading = false
     private var canAddSite = false
     private var savedUrls: Set<String> = emptySet()
+    private var savedSiteNamesByRoot: Map<String, String> = emptyMap()
     private var popup: WebView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -56,27 +64,52 @@ class SiteActivity : ComponentActivity() {
             finish()
             return
         }
-        pageTitle = intent.getStringExtra(EXTRA_NAME).orEmpty()
+        val sites = FreenetSites.load(this)
+        savedUrls = sites.map { it.url.trimEnd('/') }.toSet()
+        savedSiteNamesByRoot = buildSavedSiteNamesByRoot(sites)
+        pageTitle = intent.getStringExtra(EXTRA_NAME).orEmpty().ifBlank {
+            savedNameForUrl(url).orEmpty()
+        }
+        lastLoadedTitle = pageTitle
         currentUrl = url
 
         titleView = findViewById(R.id.site_title)
         statusView = findViewById(R.id.site_status)
+        progressBar = findViewById(R.id.site_progress)
+        loadingOverlay = findViewById(R.id.site_loading_overlay)
+        loadingLabelView = findViewById(R.id.site_loading_label)
         backButton = findViewById(R.id.site_back)
         forwardButton = findViewById(R.id.site_forward)
-        savedUrls = FreenetSites.load(this).map { it.url.trimEnd('/') }.toSet()
-        titleView.text = pageTitle
+        refreshButton = findViewById(R.id.site_refresh)
+        titleView.text = pageTitle.ifBlank { getString(R.string.site_loading) }
         titleView.setOnClickListener { showFullTitle() }
         backButton.setOnClickListener {
-            if (webView.canGoBack()) webView.goBack()
+            if (isLoading && loadingOverlay.visibility == View.VISIBLE && webView.url != null) {
+                cancelPendingLoad()
+            } else if (webView.canGoBack()) {
+                webView.goBack()
+            }
         }
         forwardButton.setOnClickListener {
             if (webView.canGoForward()) webView.goForward()
         }
-        findViewById<Button>(R.id.site_refresh).setOnClickListener {
-            if (webView.url == null) {
-                webView.loadUrl(currentUrl)
+        refreshButton.setOnClickListener {
+            if (isLoading) {
+                cancelPendingLoad()
             } else {
-                webView.reload()
+                val targetUrl = webView.url ?: currentUrl
+                beginLoading(
+                    targetUrl = targetUrl,
+                    showOverlay = true,
+                    overlayAlpha = REFRESH_OVERLAY_ALPHA,
+                    updateHeaderTitle = false,
+                    preferredName = pageTitle.ifBlank { null },
+                )
+                if (webView.url == null) {
+                    webView.loadUrl(currentUrl)
+                } else {
+                    webView.reload()
+                }
             }
         }
         findViewById<Button>(R.id.site_menu).setOnClickListener { button ->
@@ -106,13 +139,22 @@ class SiteActivity : ComponentActivity() {
         configureWebView()
         updateHistoryButtons()
         onBackPressedDispatcher.addCallback(this) {
-            if (webView.canGoBack()) {
+            if (isLoading && loadingOverlay.visibility == View.VISIBLE && webView.url != null) {
+                cancelPendingLoad()
+            } else if (webView.canGoBack()) {
                 webView.goBack()
             } else {
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
             }
         }
+        beginLoading(
+            targetUrl = url,
+            showOverlay = true,
+            overlayAlpha = FULL_OVERLAY_ALPHA,
+            updateHeaderTitle = pageTitle.isBlank(),
+            preferredName = pageTitle.ifBlank { null },
+        )
         webView.loadUrl(url)
     }
 
@@ -135,10 +177,12 @@ class SiteActivity : ComponentActivity() {
                 if (!request.isForMainFrame) return false
                 val uri = request.url
                 if (isAllowedLoopbackUri(uri)) {
+                    onStartingNavigation(uri.toString())
                     return false
                 }
                 val localUrl = FreenetOpenLink.toLocalUrl(uri)
                 if (localUrl != null) {
+                    onStartingNavigation(localUrl)
                     view.loadUrl(localUrl)
                     return true
                 }
@@ -163,10 +207,26 @@ class SiteActivity : ComponentActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                val previousUrl = currentUrl
                 if (url != null) currentUrl = url
                 pageLoaded = false
                 statusView.visibility = View.GONE
-                updateSiteActions()
+                if (!isLoading) {
+                    val crossSite = isDifferentContract(previousUrl, url)
+                    beginLoading(
+                        targetUrl = url,
+                        showOverlay = crossSite,
+                        overlayAlpha = FULL_OVERLAY_ALPHA,
+                        updateHeaderTitle = crossSite,
+                    )
+                } else {
+                    updateSiteActions()
+                }
+            }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) {
+                if (url != null) currentUrl = url
+                hideLoadingOverlay()
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -176,11 +236,21 @@ class SiteActivity : ComponentActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 if (url != null) currentUrl = url
                 pageLoaded = true
+                finishLoading()
                 view.evaluateJavascript("document.title") { raw ->
                     val title = decodeJsStringResult(raw)
                     if (!title.isNullOrBlank()) {
                         pageTitle = title
+                        lastLoadedTitle = title
                         titleView.text = title
+                    } else if (titleView.text == getString(R.string.site_loading)) {
+                        val fallback = savedNameForUrl(currentUrl)
+                            ?: contractRoot(currentUrl).orEmpty()
+                        pageTitle = fallback
+                        lastLoadedTitle = fallback
+                        titleView.text = fallback
+                    } else {
+                        lastLoadedTitle = pageTitle
                     }
                     updateSiteActions()
                 }
@@ -194,6 +264,12 @@ class SiteActivity : ComponentActivity() {
             ) {
                 if (request.isForMainFrame) {
                     pageLoaded = false
+                    finishLoading()
+                    if (titleView.text == getString(R.string.site_loading)) {
+                        val fallback = savedNameForUrl(currentUrl).orEmpty()
+                        pageTitle = fallback
+                        titleView.text = fallback
+                    }
                     statusView.text = getString(
                         R.string.site_load_error,
                         "${error.errorCode}: ${error.description}",
@@ -205,6 +281,17 @@ class SiteActivity : ComponentActivity() {
             }
         }
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                if (!isLoading) return
+                if (newProgress in 1..99) {
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = newProgress
+                } else if (newProgress >= 100) {
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = 100
+                }
+            }
+
             override fun onCreateWindow(
                 view: WebView,
                 isDialog: Boolean,
@@ -224,8 +311,15 @@ class SiteActivity : ComponentActivity() {
                         val uri = request.url
                         val localUrl = FreenetOpenLink.toLocalUrl(uri)
                         when {
-                            isAllowedLoopbackUri(uri) -> view.loadUrl(uri.toString())
-                            localUrl != null -> view.loadUrl(localUrl)
+                            isAllowedLoopbackUri(uri) -> {
+                                val target = uri.toString()
+                                onStartingNavigation(target)
+                                view.loadUrl(target)
+                            }
+                            localUrl != null -> {
+                                onStartingNavigation(localUrl)
+                                view.loadUrl(localUrl)
+                            }
                             isHttpOrHttps(uri) -> runCatching {
                                 startActivity(Intent(Intent.ACTION_VIEW, uri))
                             }
@@ -256,6 +350,78 @@ class SiteActivity : ComponentActivity() {
         }
     }
 
+    private fun onStartingNavigation(targetUrl: String) {
+        if (isSameDocumentFragmentNavigation(currentUrl, targetUrl)) return
+        val crossSite = isDifferentContract(currentUrl, targetUrl)
+        beginLoading(
+            targetUrl = targetUrl,
+            showOverlay = crossSite,
+            overlayAlpha = FULL_OVERLAY_ALPHA,
+            updateHeaderTitle = crossSite,
+        )
+    }
+
+    private fun beginLoading(
+        targetUrl: String?,
+        showOverlay: Boolean,
+        overlayAlpha: Float,
+        updateHeaderTitle: Boolean,
+        preferredName: String? = null,
+    ) {
+        isLoading = true
+        statusView.visibility = View.GONE
+        progressBar.isIndeterminate = true
+        progressBar.progress = 0
+        progressBar.visibility = View.VISIBLE
+        refreshButton.text = "✕"
+        refreshButton.contentDescription = getString(R.string.stop_loading_site)
+
+        val knownName = preferredName?.takeIf { it.isNotBlank() } ?: savedNameForUrl(targetUrl)
+        if (updateHeaderTitle) {
+            pageTitle = knownName.orEmpty()
+            titleView.text = loadingDisplayTitle(
+                targetUrl = targetUrl,
+                savedSiteNamesByRoot = savedSiteNamesByRoot,
+                fallbackTitle = getString(R.string.site_loading),
+            )
+        }
+        if (showOverlay) {
+            loadingOverlay.alpha = overlayAlpha
+            loadingLabelView.text = if (knownName != null) {
+                getString(R.string.site_loading_named, knownName)
+            } else {
+                getString(R.string.site_loading)
+            }
+            loadingOverlay.visibility = View.VISIBLE
+        }
+        updateSiteActions()
+    }
+
+    private fun cancelPendingLoad() {
+        webView.stopLoading()
+        finishLoading()
+        if (lastLoadedTitle.isNotBlank() && titleView.text != lastLoadedTitle) {
+            pageTitle = lastLoadedTitle
+            titleView.text = lastLoadedTitle
+        }
+    }
+
+    private fun hideLoadingOverlay() {
+        loadingOverlay.visibility = View.GONE
+    }
+
+    private fun finishLoading() {
+        isLoading = false
+        progressBar.visibility = View.GONE
+        loadingOverlay.visibility = View.GONE
+        refreshButton.text = "↻"
+        refreshButton.contentDescription = getString(R.string.refresh_site)
+        updateSiteActions()
+    }
+
+    private fun savedNameForUrl(url: String?): String? =
+        contractRoot(url)?.trimEnd('/')?.let { savedSiteNamesByRoot[it] }?.takeIf { it.isNotBlank() }
+
     private fun blockedResponse(): WebResourceResponse = WebResourceResponse(
         "text/plain",
         "UTF-8",
@@ -273,7 +439,10 @@ class SiteActivity : ComponentActivity() {
 
     private fun updateHistoryButtons() {
         if (!::webView.isInitialized) return
-        backButton.isEnabled = webView.canGoBack()
+        val canCancelOverlay = isLoading &&
+            loadingOverlay.visibility == View.VISIBLE &&
+            webView.url != null
+        backButton.isEnabled = canCancelOverlay || webView.canGoBack()
         forwardButton.isEnabled = webView.canGoForward()
         backButton.alpha = if (backButton.isEnabled) 1f else 0.35f
         forwardButton.alpha = if (forwardButton.isEnabled) 1f else 0.35f
@@ -281,8 +450,10 @@ class SiteActivity : ComponentActivity() {
 
     private fun addCurrentSite() {
         val root = contractRoot(currentUrl) ?: return
-        FreenetSites.add(this, pageTitle.ifBlank { root }, root)
-        savedUrls = savedUrls + root.trimEnd('/')
+        val name = pageTitle.ifBlank { root }
+        val updated = FreenetSites.add(this, name, root)
+        savedUrls = updated.map { it.url.trimEnd('/') }.toSet()
+        savedSiteNamesByRoot = buildSavedSiteNamesByRoot(updated)
         updateSiteActions()
     }
 
@@ -294,9 +465,6 @@ class SiteActivity : ComponentActivity() {
             .setPositiveButton(android.R.string.ok, null)
             .show()
     }
-
-    private fun contractRoot(url: String): String? =
-        CONTRACT_ROOT.find(url)?.groupValues?.getOrNull(1)
 
     override fun onPause() {
         if (::webView.isInitialized) webView.onPause()
@@ -325,9 +493,56 @@ class SiteActivity : ComponentActivity() {
         private const val MENU_ADD = 0
         private const val MENU_BROWSER = 1
         private const val MENU_CLOSE = 2
+        private const val FULL_OVERLAY_ALPHA = 1f
+        private const val REFRESH_OVERLAY_ALPHA = 0.88f
         private val CONTRACT_ROOT = Regex(
-            """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/]+/)""",
+            """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+)(?:/|$|[?#])""",
         )
+
+        internal fun contractRoot(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            val prefix = CONTRACT_ROOT.find(url)?.groupValues?.getOrNull(1) ?: return null
+            return "$prefix/"
+        }
+
+        internal fun isSameDocumentFragmentNavigation(
+            currentUrl: String?,
+            targetUrl: String?,
+        ): Boolean {
+            if (currentUrl.isNullOrBlank() || targetUrl.isNullOrBlank()) return false
+            if (!targetUrl.contains('#')) return false
+            return currentUrl.substringBefore('#') == targetUrl.substringBefore('#')
+        }
+
+        internal fun isDifferentContract(currentUrl: String?, targetUrl: String?): Boolean {
+            val targetRoot = contractRoot(targetUrl) ?: return false
+            val currentRoot = contractRoot(currentUrl) ?: return true
+            return currentRoot != targetRoot
+        }
+
+        internal fun buildSavedSiteNamesByRoot(sites: List<FreenetSite>): Map<String, String> =
+            buildMap {
+                for (site in sites) {
+                    val resolved = FreenetOpenLink.toLocalUrl(site.url) ?: site.url
+                    val root = contractRoot(resolved)?.trimEnd('/') ?: continue
+                    val name = site.name.trim()
+                    if (name.isNotBlank() && root !in this) {
+                        put(root, name)
+                    }
+                }
+            }
+
+        internal fun loadingDisplayTitle(
+            targetUrl: String?,
+            savedSiteNamesByRoot: Map<String, String>,
+            fallbackTitle: String,
+        ): String {
+            val saved = contractRoot(targetUrl)
+                ?.trimEnd('/')
+                ?.let { savedSiteNamesByRoot[it] }
+                ?.takeIf { it.isNotBlank() }
+            return saved ?: fallbackTitle
+        }
 
         internal fun isAllowedLoopbackUri(uri: Uri): Boolean =
             uri.scheme.equals("http", ignoreCase = true) &&
