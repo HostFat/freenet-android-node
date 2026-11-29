@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Freenet share links (https://freenet.org/open#...) now open directly on your local node inside the built-in browser, and manual beta update checks fall back to GitHub's Atom feed when the GitHub API is rate-limited."
+        "The built-in browser now shows immediate loading feedback (progress bar, stop button, and loading overlay with spinner) when opening another Freenet site or refreshing."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
