@@ -10,7 +10,13 @@ import android.os.Bundle
 import android.os.Message
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.ConsoleMessage
+import android.webkit.GeolocationPermissions
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
+import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -19,11 +25,14 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.PopupMenu
 import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.addCallback
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import org.json.JSONArray
 import java.io.ByteArrayInputStream
 
@@ -47,9 +56,13 @@ class SiteActivity : ComponentActivity() {
     private var pageLoaded = false
     private var isLoading = false
     private var canAddSite = false
+    private var documentStartShimInstalled = false
+    private var renderProcessGone = false
     private var savedUrls: Set<String> = emptySet()
     private var savedSiteNamesByRoot: Map<String, String> = emptyMap()
     private var popup: WebView? = null
+    private var activeJsDialog: AlertDialog? = null
+    private var activeJsResult: JsResult? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -84,6 +97,7 @@ class SiteActivity : ComponentActivity() {
         titleView.text = pageTitle.ifBlank { getString(R.string.site_loading) }
         titleView.setOnClickListener { showFullTitle() }
         backButton.setOnClickListener {
+            if (renderProcessGone) return@setOnClickListener
             if (isLoading && loadingOverlay.visibility == View.VISIBLE && webView.url != null) {
                 cancelPendingLoad()
             } else if (webView.canGoBack()) {
@@ -91,9 +105,13 @@ class SiteActivity : ComponentActivity() {
             }
         }
         forwardButton.setOnClickListener {
-            if (webView.canGoForward()) webView.goForward()
+            if (!renderProcessGone && webView.canGoForward()) webView.goForward()
         }
         refreshButton.setOnClickListener {
+            if (renderProcessGone) {
+                recreate()
+                return@setOnClickListener
+            }
             if (isLoading) {
                 cancelPendingLoad()
             } else {
@@ -123,7 +141,8 @@ class SiteActivity : ComponentActivity() {
                 when (item.itemId) {
                     MENU_ADD -> addCurrentSite()
                     MENU_BROWSER -> {
-                        val target = runCatching { Uri.parse(webView.url ?: currentUrl) }.getOrNull()
+                        val activeUrl = if (renderProcessGone) currentUrl else (webView.url ?: currentUrl)
+                        val target = runCatching { Uri.parse(activeUrl) }.getOrNull()
                         if (target != null && isHttpOrHttps(target)) {
                             runCatching { startActivity(Intent(Intent.ACTION_VIEW, target)) }
                         }
@@ -139,9 +158,9 @@ class SiteActivity : ComponentActivity() {
         configureWebView()
         updateHistoryButtons()
         onBackPressedDispatcher.addCallback(this) {
-            if (isLoading && loadingOverlay.visibility == View.VISIBLE && webView.url != null) {
+            if (!renderProcessGone && isLoading && loadingOverlay.visibility == View.VISIBLE && webView.url != null) {
                 cancelPendingLoad()
-            } else if (webView.canGoBack()) {
+            } else if (!renderProcessGone && webView.canGoBack()) {
                 webView.goBack()
             } else {
                 isEnabled = false
@@ -168,6 +187,16 @@ class SiteActivity : ComponentActivity() {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
             setSupportMultipleWindows(true)
             javaScriptCanOpenWindowsAutomatically = false
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            runCatching {
+                WebViewCompat.addDocumentStartJavaScript(
+                    webView,
+                    NOTIFICATION_SHIM_JS,
+                    setOf(LOOPBACK_ORIGIN),
+                )
+                documentStartShimInstalled = true
+            }
         }
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
@@ -207,6 +236,9 @@ class SiteActivity : ComponentActivity() {
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                if (!documentStartShimInstalled) {
+                    view.evaluateJavascript(NOTIFICATION_SHIM_JS, null)
+                }
                 val previousUrl = currentUrl
                 if (url != null) currentUrl = url
                 pageLoaded = false
@@ -279,6 +311,23 @@ class SiteActivity : ComponentActivity() {
                     updateSiteActions()
                 }
             }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail,
+            ): Boolean {
+                Log.w(TAG, "WebView render process gone (didCrash=${detail.didCrash()})")
+                renderProcessGone = true
+                pageLoaded = false
+                dismissActiveJsDialog()
+                finishLoading()
+                (view.parent as? ViewGroup)?.removeView(view)
+                runCatching { view.destroy() }
+                statusView.text = getString(R.string.site_renderer_crashed)
+                statusView.visibility = View.VISIBLE
+                updateSiteActions()
+                return true
+            }
         }
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
@@ -290,6 +339,92 @@ class SiteActivity : ComponentActivity() {
                     progressBar.isIndeterminate = false
                     progressBar.progress = 100
                 }
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                // Deny WebView permission prompts (e.g. camera/mic/notifications) promptly
+                // so pages never hang waiting on an unhandled host dialog.
+                request.deny()
+            }
+
+            override fun onGeolocationPermissionsShowPrompt(
+                origin: String?,
+                callback: GeolocationPermissions.Callback?,
+            ) {
+                callback?.invoke(origin, false, false)
+            }
+
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult,
+            ): Boolean = showJsDialog(
+                message = message,
+                result = result,
+                confirmable = false,
+            )
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult,
+            ): Boolean = showJsDialog(
+                message = message,
+                result = result,
+                confirmable = true,
+            )
+
+            override fun onJsBeforeUnload(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult,
+            ): Boolean = showJsDialog(
+                message = message,
+                result = result,
+                confirmable = true,
+            )
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult,
+            ): Boolean {
+                dismissActiveJsDialog()
+                if (isFinishing || isDestroyed) {
+                    result.cancel()
+                    return true
+                }
+                val input = EditText(this@SiteActivity).apply {
+                    setText(defaultValue.orEmpty())
+                }
+                var handled = false
+                fun finishPrompt(confirmed: Boolean) {
+                    if (handled) return
+                    handled = true
+                    if (activeJsResult === result) {
+                        activeJsResult = null
+                        activeJsDialog = null
+                    }
+                    if (confirmed) {
+                        result.confirm(input.text?.toString().orEmpty())
+                    } else {
+                        result.cancel()
+                    }
+                }
+                activeJsResult = result
+                activeJsDialog = AlertDialog.Builder(this@SiteActivity)
+                    .setMessage(message.orEmpty())
+                    .setView(input)
+                    .setPositiveButton(android.R.string.ok) { _, _ -> finishPrompt(true) }
+                    .setNegativeButton(android.R.string.cancel) { _, _ -> finishPrompt(false) }
+                    .setOnCancelListener { finishPrompt(false) }
+                    .show()
+                return true
             }
 
             override fun onCreateWindow(
@@ -350,6 +485,47 @@ class SiteActivity : ComponentActivity() {
         }
     }
 
+    private fun showJsDialog(
+        message: String?,
+        result: JsResult,
+        confirmable: Boolean,
+    ): Boolean {
+        dismissActiveJsDialog()
+        if (isFinishing || isDestroyed) {
+            result.cancel()
+            return true
+        }
+        var handled = false
+        fun finishDialog(confirmed: Boolean) {
+            if (handled) return
+            handled = true
+            if (activeJsResult === result) {
+                activeJsResult = null
+                activeJsDialog = null
+            }
+            if (confirmed) result.confirm() else result.cancel()
+        }
+        activeJsResult = result
+        val builder = AlertDialog.Builder(this)
+            .setMessage(message.orEmpty())
+            .setPositiveButton(android.R.string.ok) { _, _ -> finishDialog(true) }
+            .setOnCancelListener { finishDialog(false) }
+        if (confirmable) {
+            builder.setNegativeButton(android.R.string.cancel) { _, _ -> finishDialog(false) }
+        }
+        activeJsDialog = builder.show()
+        return true
+    }
+
+    private fun dismissActiveJsDialog() {
+        val pendingResult = activeJsResult
+        val pendingDialog = activeJsDialog
+        activeJsResult = null
+        activeJsDialog = null
+        pendingResult?.cancel()
+        runCatching { pendingDialog?.dismiss() }
+    }
+
     private fun onStartingNavigation(targetUrl: String) {
         if (isSameDocumentFragmentNavigation(currentUrl, targetUrl)) return
         val crossSite = isDifferentContract(currentUrl, targetUrl)
@@ -398,7 +574,9 @@ class SiteActivity : ComponentActivity() {
     }
 
     private fun cancelPendingLoad() {
-        webView.stopLoading()
+        if (!renderProcessGone) {
+            webView.stopLoading()
+        }
         finishLoading()
         if (lastLoadedTitle.isNotBlank() && titleView.text != lastLoadedTitle) {
             pageTitle = lastLoadedTitle
@@ -434,11 +612,18 @@ class SiteActivity : ComponentActivity() {
     private fun updateSiteActions() {
         updateHistoryButtons()
         val root = contractRoot(currentUrl)
-        canAddSite = root != null && pageLoaded && root.trimEnd('/') !in savedUrls
+        canAddSite = !renderProcessGone && root != null && pageLoaded && root.trimEnd('/') !in savedUrls
     }
 
     private fun updateHistoryButtons() {
         if (!::webView.isInitialized) return
+        if (renderProcessGone) {
+            backButton.isEnabled = false
+            forwardButton.isEnabled = false
+            backButton.alpha = 0.35f
+            forwardButton.alpha = 0.35f
+            return
+        }
         val canCancelOverlay = isLoading &&
             loadingOverlay.visibility == View.VISIBLE &&
             webView.url != null
@@ -467,19 +652,20 @@ class SiteActivity : ComponentActivity() {
     }
 
     override fun onPause() {
-        if (::webView.isInitialized) webView.onPause()
+        if (::webView.isInitialized && !renderProcessGone) webView.onPause()
         super.onPause()
     }
 
     override fun onResume() {
         super.onResume()
-        if (::webView.isInitialized) webView.onResume()
+        if (::webView.isInitialized && !renderProcessGone) webView.onResume()
     }
 
     override fun onDestroy() {
+        dismissActiveJsDialog()
         popup?.destroy()
         popup = null
-        if (::webView.isInitialized) {
+        if (::webView.isInitialized && !renderProcessGone) {
             webView.loadUrl("about:blank")
             webView.destroy()
         }
@@ -495,9 +681,81 @@ class SiteActivity : ComponentActivity() {
         private const val MENU_CLOSE = 2
         private const val FULL_OVERLAY_ALPHA = 1f
         private const val REFRESH_OVERLAY_ALPHA = 0.88f
+        private const val LOOPBACK_ORIGIN = "http://127.0.0.1:7509"
         private val CONTRACT_ROOT = Regex(
             """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+)(?:/|$|[?#])""",
         )
+
+        /**
+         * Android WebView does not implement browser Web Notifications UI; calling
+         * `Notification.requestPermission()` or `new Notification(...)` can hang a
+         * Promise indefinitely or throw inside WASM/JS apps. This document-start
+         * shim resolves notification/push permission queries to `"denied"`
+         * immediately and provides a no-op `Notification` constructor.
+         */
+        internal const val NOTIFICATION_SHIM_JS = """
+(function() {
+  if (window.__freenetAndroidNotificationShim) return;
+  window.__freenetAndroidNotificationShim = true;
+  function SafeNotification(title, options) {
+    this.title = String(title || '');
+    this.body = options && options.body ? String(options.body) : '';
+    this.icon = options && options.icon ? String(options.icon) : '';
+    this.tag = options && options.tag ? String(options.tag) : '';
+    this.data = options && 'data' in options ? options.data : null;
+    this.onclick = null;
+    this.onclose = null;
+    this.onerror = null;
+    this.onshow = null;
+  }
+  SafeNotification.prototype.close = function() {};
+  SafeNotification.prototype.addEventListener = function() {};
+  SafeNotification.prototype.removeEventListener = function() {};
+  SafeNotification.prototype.dispatchEvent = function() { return false; };
+  SafeNotification.permission = 'denied';
+  SafeNotification.maxActions = 0;
+  SafeNotification.requestPermission = function(callback) {
+    var result = Promise.resolve('denied');
+    if (typeof callback === 'function') {
+      result.then(function(state) {
+        try { callback(state); } catch (_) {}
+      });
+    }
+    return result;
+  };
+  try {
+    Object.defineProperty(window, 'Notification', {
+      value: SafeNotification,
+      configurable: true,
+      writable: true
+    });
+  } catch (_) {
+    try {
+      if (window.Notification) {
+        window.Notification.requestPermission = SafeNotification.requestPermission;
+      }
+    } catch (_) {}
+  }
+  try {
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      var origQuery = navigator.permissions.query.bind(navigator.permissions);
+      navigator.permissions.query = function(desc) {
+        if (desc && (desc.name === 'notifications' || desc.name === 'push')) {
+          return Promise.resolve({
+            name: desc.name,
+            state: 'denied',
+            onchange: null,
+            addEventListener: function() {},
+            removeEventListener: function() {},
+            dispatchEvent: function() { return false; }
+          });
+        }
+        return origQuery(desc);
+      };
+    }
+  } catch (_) {}
+})();
+"""
 
         internal fun contractRoot(url: String?): String? {
             if (url.isNullOrBlank()) return null
