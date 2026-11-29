@@ -71,4 +71,14 @@ class SiteActivityNavigationTest {
             ),
         )
     }
+
+    @Test
+    fun notificationShimCoversPermissionRequestAndPermissionsQuery() {
+        val js = SiteActivity.NOTIFICATION_SHIM_JS
+        assertTrue(js.contains("SafeNotification.permission = 'denied'"))
+        assertTrue(js.contains("SafeNotification.requestPermission"))
+        assertTrue(js.contains("Promise.resolve('denied')"))
+        assertTrue(js.contains("navigator.permissions.query"))
+        assertTrue(js.contains("desc.name === 'notifications'"))
+    }
 }
