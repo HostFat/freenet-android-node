@@ -1614,7 +1614,7 @@ dependencies = [
 
 [[package]]
 name = "freenet"
-version = "0.2.168"
+version = "0.2.169"
 dependencies = [
  "aes-gcm",
  "ahash",
@@ -1683,7 +1683,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_with",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "socket2",
  "subtle",
  "tao",
@@ -1715,6 +1715,7 @@ dependencies = [
  "xz2",
  "zeroize",
  "zip",
+ "zstd",
 ]
 
 [[package]]
@@ -4939,9 +4940,9 @@ dependencies = [
 
 [[package]]
 name = "sha2"
-version = "0.11.2"
+version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5b0e5c7d67bc53f435386b2130fdc900488c5703770f6d8a4633060e34288a27"
+checksum = "820083d430c52864bf834423fc988cbcf61685d6f9d22a765a64e3f6cfe3521c"
 dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
@@ -7159,7 +7160,7 @@ dependencies = [
  "ed25519",
  "ed25519-dalek",
  "rand 0.10.4",
- "sha2 0.11.2",
+ "sha2 0.11.3",
  "x25519-dalek 2.0.1",
  "zeroize",
 ]
