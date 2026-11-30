@@ -5,9 +5,9 @@ Baseline captured: 2026-11-30
 ## Freenet
 
 - Repository: `https://github.com/freenet/freenet-core.git`
-- Release tag: `v0.2.169`
-- Commit: `cb61f5c57e0dba71276ff299e37829b0face9285`
-- Core crate version: `0.2.169`
+- Release tag: `v0.2.170`
+- Commit: `7e7a95f3a1a72ad0d5aa0182a82d7318354dd48b`
+- Core crate version: `0.2.170`
 - Source modifications: none
 - Submodules: none registered at the captured commit
 
