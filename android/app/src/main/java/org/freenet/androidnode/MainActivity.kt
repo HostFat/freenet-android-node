@@ -6,6 +6,8 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -258,6 +260,21 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
         }
     }
 
+    var liveConnectivity by remember(context) {
+        mutableStateOf(
+            runCatching { AndroidConnectivityMonitor(context) {}.currentSnapshot() }
+                .getOrElse { ConnectivitySnapshot.unavailable() },
+        )
+    }
+    DisposableEffect(context) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val monitor = AndroidConnectivityMonitor(context) { snapshot ->
+            mainHandler.post { liveConnectivity = snapshot }
+        }
+        runCatching { monitor.register() }
+        onDispose { monitor.unregister() }
+    }
+
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -426,6 +443,7 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
                     HorizontalDivider()
                     PolicyControls(
                         policies = policyState,
+                        connectivity = liveConnectivity,
                         onPowerPolicy = { policy ->
                             if (policy == NodePowerPolicy.Manual) {
                                 nodeViewModel.setPowerPolicy(policy)

@@ -123,7 +123,7 @@
     <string name="dismiss_changelog">Got it</string>
     <string name="changelog_title">What\'s new</string>
     <string name="node_runs_when">Node runs when</string>
-    <string name="node_runs_when_hint">Charging, Always, and Schedule keep a lightweight foreground controller active while the node waits. Always and Schedule are best-effort: Android can still stop or delay the node.</string>
+    <string name="node_runs_when_hint">Always, Schedule, and Charging keep a lightweight foreground controller active while the node waits. Always and Schedule are best-effort: Android can still stop or delay the node.</string>
     <string name="schedule_wait_label">Wait between connections</string>
     <string name="schedule_on_label">Stay on</string>
     <string name="schedule_hint">The minutes start when the node shows Connected, including a gateway. Time with no connection does not count. If nothing connects, the node still turns off after those minutes, then waits the hours you choose. The phone can delay the next start.</string>
@@ -133,9 +133,9 @@
     <string name="network_bandwidth">Network &amp; upload limit</string>
     <string name="bandwidth_on_wifi">On Wi-Fi</string>
     <string name="bandwidth_off_wifi">Off Wi-Fi</string>
-    <string name="treat_metered_wifi_as_off_wifi">Treat metered Wi-Fi as Off Wi-Fi</string>
-    <string name="network_bandwidth_hint">Sets Freenet\'s upload speed limit separately on Wi-Fi and off Wi-Fi (cellular/other). Choose Off to stop the node when leaving Wi-Fi. Changes apply live while running.</string>
-    <string name="wifi_auto_requires_automatic_hint">To auto-start when Wi-Fi returns and auto-stop when leaving Wi-Fi, set \"Node runs when\" to Always, Charging, or Schedule.</string>
+    <string name="treat_metered_wifi_as_off_wifi">Use Off Wi-Fi limit on hotspots &amp; metered Wi-Fi</string>
+    <string name="network_bandwidth_hint">Sets Freenet\'s upload speed limit separately on Wi-Fi and off Wi-Fi (cellular/other). Choose Off to stop the node when leaving Wi-Fi. VPN connections follow Android\'s metered status for the underlying network (unmetered VPN → On Wi-Fi, metered VPN → Off Wi-Fi). Changes apply live while running.</string>
+    <string name="wifi_auto_requires_automatic_hint">To auto-start when Wi-Fi returns and auto-stop when leaving Wi-Fi, set \"Node runs when\" to Always, Schedule, or Charging.</string>
     <string name="switch_to_always">Switch to Always</string>
     <string name="bandwidth_custom_wifi_title">Custom upload limit (On Wi-Fi)</string>
     <string name="bandwidth_custom_off_wifi_title">Custom upload limit (Off Wi-Fi)</string>

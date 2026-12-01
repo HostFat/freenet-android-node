@@ -403,6 +403,7 @@ internal fun <T> CompactChoiceRow(
 @Composable
 internal fun PolicyControls(
     policies: NodePolicyState,
+    connectivity: ConnectivitySnapshot? = null,
     onPowerPolicy: (NodePowerPolicy) -> Unit,
     onWifiBandwidth: (BandwidthProfile) -> Unit,
     onOffWifiBandwidth: (BandwidthProfile) -> Unit,
@@ -505,6 +506,11 @@ internal fun PolicyControls(
             checked = policies.treatMeteredWifiAsOffWifi,
             label = stringResource(R.string.treat_metered_wifi_as_off_wifi),
             onCheckedChange = onTreatMeteredWifiAsOffWifi,
+        )
+        Text(
+            currentNetworkProfileSummary(connectivity, policies),
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelMedium,
         )
         Text(
             stringResource(R.string.network_bandwidth_hint),

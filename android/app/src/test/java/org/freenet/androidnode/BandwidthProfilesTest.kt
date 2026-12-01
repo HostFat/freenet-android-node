@@ -145,4 +145,60 @@ class BandwidthProfilesTest {
             isExpectedStartFailure("gateway index is unavailable and no saved copy exists"),
         )
     }
+
+    @Test
+    fun powerPolicyOrderIsManualAlwaysScheduleCharging() {
+        assertEquals(
+            listOf(
+                NodePowerPolicy.Manual,
+                NodePowerPolicy.Always,
+                NodePowerPolicy.Schedule,
+                NodePowerPolicy.Charging,
+            ),
+            NodePowerPolicy.entries,
+        )
+    }
+
+    @Test
+    fun currentNetworkProfileSummaryShowsActiveProfileForWifiHotspotVpnAndCellular() {
+        val defaults = NodePolicyState()
+        assertEquals(
+            "Current network: Wi-Fi (unmetered) → On Wi-Fi · Unlimited",
+            currentNetworkProfileSummary(unmeteredWifi, defaults),
+        )
+        assertEquals(
+            "Current network: Wi-Fi (metered) → On Wi-Fi · Unlimited",
+            currentNetworkProfileSummary(meteredWifi, defaults),
+        )
+        assertEquals(
+            "Current network: Wi-Fi (metered) → Off Wi-Fi · Mobile / Metered (250 KB/s)",
+            currentNetworkProfileSummary(
+                meteredWifi,
+                defaults.copy(treatMeteredWifiAsOffWifi = true),
+            ),
+        )
+        assertEquals(
+            "Current network: VPN (unmetered) → On Wi-Fi · Unlimited",
+            currentNetworkProfileSummary(vpnOverWifi, defaults),
+        )
+        assertEquals(
+            "Current network: VPN (metered) → Off Wi-Fi · Mobile / Metered (250 KB/s)",
+            currentNetworkProfileSummary(vpnOverCellular, defaults),
+        )
+        assertEquals(
+            "Current network: Cellular → Off Wi-Fi · Off (don't run)",
+            currentNetworkProfileSummary(
+                cellular,
+                defaults.copy(offWifiBandwidth = BandwidthProfile(BandwidthPreset.Off)),
+            ),
+        )
+        assertEquals(
+            "Current network: Offline",
+            currentNetworkProfileSummary(ConnectivitySnapshot.unavailable(), defaults),
+        )
+        assertEquals(
+            "Current network: Wi-Fi (no internet) → waiting",
+            currentNetworkProfileSummary(unmeteredWifi.copy(validated = false), defaults),
+        )
+    }
 }

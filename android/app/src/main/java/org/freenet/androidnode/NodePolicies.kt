@@ -7,9 +7,9 @@ import kotlinx.coroutines.flow.asStateFlow
 
 enum class NodePowerPolicy(val displayName: String, val shortLabel: String) {
     Manual("Manual", "Manual"),
-    Charging("Charging", "Charging"),
     Always("Always (best effort)", "Always"),
     Schedule("On a schedule", "Schedule"),
+    Charging("Charging", "Charging"),
 }
 
 enum class NetworkDataPolicy(val displayName: String, val shortLabel: String) {

@@ -115,6 +115,29 @@ internal fun ConnectivitySnapshot.usesWifiProfile(treatMeteredWifiAsOffWifi: Boo
     return onWifiLike && (!treatMeteredWifiAsOffWifi || !metered)
 }
 
+internal fun currentNetworkProfileSummary(
+    snapshot: ConnectivitySnapshot?,
+    policies: NodePolicyState,
+): String {
+    if (snapshot == null || !snapshot.available) {
+        return "Current network: Offline"
+    }
+    if (!snapshot.validated) {
+        return "Current network: ${snapshot.networkType} (no internet) → waiting"
+    }
+    val networkLabel = when {
+        snapshot.vpn -> "VPN (${if (snapshot.metered) "metered" else "unmetered"})"
+        snapshot.wifi -> "Wi-Fi (${if (snapshot.metered) "metered" else "unmetered"})"
+        snapshot.networkType == "Cellular" ->
+            if (snapshot.metered) "Cellular" else "Cellular (unmetered)"
+        else -> snapshot.networkType
+    }
+    val onWifi = snapshot.usesWifiProfile(policies.treatMeteredWifiAsOffWifi)
+    val bucket = if (onWifi) "On Wi-Fi" else "Off Wi-Fi"
+    val profile = if (onWifi) policies.wifiBandwidth else policies.offWifiBandwidth
+    return "Current network: $networkLabel → $bucket · ${profile.summaryLabel()}"
+}
+
 /**
  * Calls freenet-core's live upload bandwidth cap endpoint
  * (`POST /v1/config/bandwidth-limit`, #6375) so changes apply immediately
