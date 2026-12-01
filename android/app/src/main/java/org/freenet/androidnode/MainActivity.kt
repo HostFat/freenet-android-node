@@ -468,72 +468,9 @@ private fun NodeScreen(
                     ) {
                     when (drawerSection) {
                         DrawerSection.Settings -> {
-                        PowerPolicySection(
-                            policies = policyState,
-                            onPowerPolicy = { policy ->
-                                if (policy == NodePowerPolicy.Manual) {
-                                    nodeViewModel.setPowerPolicy(policy)
-                                } else {
-                                    withNotificationPermission {
-                                        nodeViewModel.setPowerPolicy(policy)
-                                    }
-                                }
-                            },
-                            onScheduleEveryHours = nodeViewModel::setScheduleEveryHours,
-                            onScheduleOnMinutes = nodeViewModel::setScheduleOnMinutes,
-                            scheduleWaiting = scheduleConnectNowVisible(scheduleNowMs, policyState),
-                            onConnectNow = {
-                                withNotificationPermission(nodeViewModel::startNetworkNode)
-                            },
-                            startOnBoot = policyState.startOnBoot,
-                            onStartOnBoot = nodeViewModel::setStartOnBoot,
-                        )
-                        HorizontalDivider()
-                        NetworkBandwidthSection(
-                            policies = policyState,
-                            connectivity = liveConnectivity,
-                            dataUsage = dataUsage,
-                            onPowerPolicy = { policy ->
-                                if (policy == NodePowerPolicy.Manual) {
-                                    nodeViewModel.setPowerPolicy(policy)
-                                } else {
-                                    withNotificationPermission {
-                                        nodeViewModel.setPowerPolicy(policy)
-                                    }
-                                }
-                            },
-                            onWifiBandwidth = nodeViewModel::setWifiBandwidth,
-                            onOffWifiBandwidth = nodeViewModel::setOffWifiBandwidth,
-                            onTreatMeteredWifiAsOffWifi = nodeViewModel::setTreatMeteredWifiAsOffWifi,
-                        )
-                        HorizontalDivider()
-                        BackgroundLimitsPanel(
-                            snapshot = restrictionSnapshot,
-                            onOpenSettings = {
-                                openRestrictionSettings(context, restrictionSnapshot)
-                                closeDrawer()
-                            },
-                            onOpenGuide = { showExternalGuideConfirm = true },
-                        )
-                        BatteryProtectionSection(
-                            minBatteryPercent = policyState.minBatteryPercent,
-                            onMinBatteryPercent = nodeViewModel::setMinBatteryPercent,
-                            pauseOnHot = policyState.pauseOnHot,
-                            onPauseOnHot = nodeViewModel::setPauseOnHot,
-                        )
-                        HorizontalDivider()
                         Text(
                             stringResource(R.string.updates_section_title),
                             style = MaterialTheme.typography.titleMedium,
-                        )
-                        SettingsCheckbox(
-                            checked = policyState.notifyUpdate,
-                            label = stringResource(R.string.notify_update),
-                            onCheckedChange = nodeViewModel::setNotifyUpdate,
-                        )
-                        Text(
-                            stringResource(R.string.updates_auto_check_hint),
-                            style = MaterialTheme.typography.bodySmall,
                         )
                         OutlinedButton(
                             enabled = !updateState.checking,
@@ -624,6 +561,69 @@ private fun NodeScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
+                        SettingsCheckbox(
+                            checked = policyState.notifyUpdate,
+                            label = stringResource(R.string.notify_update),
+                            onCheckedChange = nodeViewModel::setNotifyUpdate,
+                        )
+                        Text(
+                            stringResource(R.string.updates_auto_check_hint),
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        HorizontalDivider()
+                        PowerPolicySection(
+                            policies = policyState,
+                            onPowerPolicy = { policy ->
+                                if (policy == NodePowerPolicy.Manual) {
+                                    nodeViewModel.setPowerPolicy(policy)
+                                } else {
+                                    withNotificationPermission {
+                                        nodeViewModel.setPowerPolicy(policy)
+                                    }
+                                }
+                            },
+                            onScheduleEveryHours = nodeViewModel::setScheduleEveryHours,
+                            onScheduleOnMinutes = nodeViewModel::setScheduleOnMinutes,
+                            scheduleWaiting = scheduleConnectNowVisible(scheduleNowMs, policyState),
+                            onConnectNow = {
+                                withNotificationPermission(nodeViewModel::startNetworkNode)
+                            },
+                            startOnBoot = policyState.startOnBoot,
+                            onStartOnBoot = nodeViewModel::setStartOnBoot,
+                        )
+                        HorizontalDivider()
+                        NetworkBandwidthSection(
+                            policies = policyState,
+                            connectivity = liveConnectivity,
+                            dataUsage = dataUsage,
+                            onPowerPolicy = { policy ->
+                                if (policy == NodePowerPolicy.Manual) {
+                                    nodeViewModel.setPowerPolicy(policy)
+                                } else {
+                                    withNotificationPermission {
+                                        nodeViewModel.setPowerPolicy(policy)
+                                    }
+                                }
+                            },
+                            onWifiBandwidth = nodeViewModel::setWifiBandwidth,
+                            onOffWifiBandwidth = nodeViewModel::setOffWifiBandwidth,
+                            onTreatMeteredWifiAsOffWifi = nodeViewModel::setTreatMeteredWifiAsOffWifi,
+                        )
+                        HorizontalDivider()
+                        BackgroundLimitsPanel(
+                            snapshot = restrictionSnapshot,
+                            onOpenSettings = {
+                                openRestrictionSettings(context, restrictionSnapshot)
+                                closeDrawer()
+                            },
+                            onOpenGuide = { showExternalGuideConfirm = true },
+                        )
+                        BatteryProtectionSection(
+                            minBatteryPercent = policyState.minBatteryPercent,
+                            onMinBatteryPercent = nodeViewModel::setMinBatteryPercent,
+                            pauseOnHot = policyState.pauseOnHot,
+                            onPauseOnHot = nodeViewModel::setPauseOnHot,
+                        )
                         }
                         DrawerSection.Nerds -> {
                             DiagnosticsPanel(

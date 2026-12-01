@@ -81,7 +81,7 @@
     <string name="notify_connected">Notify when connected to peers</string>
     <string name="notify_stopped">Notify when the node stops</string>
     <string name="notify_udp_busy">Notify when the Custom UDP port is busy</string>
-    <string name="notify_update">Notify when a new APK is available</string>
+    <string name="notify_update">Notify when a new version is available</string>
     <string name="event_notification_channel_name">Node events</string>
     <string name="event_notification_channel_description">Alerts when the node connects, stops, or cannot bind its UDP port</string>
     <string name="event_connected_title">Freenet node connected</string>
