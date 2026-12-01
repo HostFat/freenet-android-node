@@ -194,6 +194,22 @@ object NodeRepository {
         reconcileAutomatic(appContext)
     }
 
+    fun setMinBatteryPercent(context: Context, percent: Int) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setMinBatteryPercent(appContext, percent)
+        reconcileAutomatic(appContext)
+    }
+
+    fun setPauseOnHot(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setPauseOnHot(appContext, enabled)
+        reconcileAutomatic(appContext)
+    }
+
+    fun setAutoStartOnLink(context: Context, enabled: Boolean) {
+        NodePolicyRepository.setAutoStartOnLink(context.applicationContext, enabled)
+    }
+
     fun setMinConnections(context: Context, minConnections: Int) {
         NodePolicyRepository.setMinConnections(context.applicationContext, minConnections)
     }

@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
 import kotlin.jvm.Volatile
@@ -33,6 +34,22 @@ class NodeService : Service() {
     private lateinit var nodeNotificationManager: NodeNotificationManager
     private lateinit var connectivityMonitor: AndroidConnectivityMonitor
     private lateinit var batteryManager: BatteryManager
+    private var powerManager: PowerManager? = null
+    private var thermalListener: Any? = null
+    @Volatile
+    private var lastBatteryPercent: Int? = null
+    @Volatile
+    private var lastChargingState: Boolean? = null
+    @Volatile
+    private var lastThermalStatus: Int = 0
+    @Volatile
+    private var pausedForBattery = false
+    @Volatile
+    private var pausedForThermal = false
+    @Volatile
+    private var lastTrafficSent: Long = 0L
+    @Volatile
+    private var lastTrafficReceived: Long = 0L
     @Volatile
     private var lastConnectivity: ConnectivitySnapshot? = null
     private var connectivityRestartJob: Job? = null
@@ -62,13 +79,48 @@ class NodeService : Service() {
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == Intent.ACTION_POWER_CONNECTED ||
-                intent?.action == Intent.ACTION_POWER_DISCONNECTED ||
-                intent?.action == BatteryManager.ACTION_CHARGING ||
-                intent?.action == BatteryManager.ACTION_DISCHARGING
-            ) {
-                serviceScope.launch {
-                    lifecycleMutex.withLock { reconcilePolicy(latestStartId, explicitStart = false) }
+            val action = intent?.action ?: return
+            when (action) {
+                Intent.ACTION_BATTERY_CHANGED -> {
+                    val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                    val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+                    if (level >= 0 && scale > 0) {
+                        lastBatteryPercent = ((level * 100) / scale).coerceIn(0, 100)
+                    }
+                    val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+                    val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                    val charging = plugged ||
+                        status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                        status == BatteryManager.BATTERY_STATUS_FULL
+                    val previousCharging = lastChargingState
+                    lastChargingState = charging
+                    val policy = NodePolicyRepository.state.value
+                    if (!policy.automatic) return
+                    val lowNow = BatteryLimits.isLowBattery(
+                        batteryPercent = lastBatteryPercent,
+                        isCharging = charging,
+                        minPercent = policy.minBatteryPercent,
+                        currentlyPausedForBattery = pausedForBattery,
+                    )
+                    if (previousCharging != charging || lowNow != pausedForBattery) {
+                        serviceScope.launch {
+                            lifecycleMutex.withLock {
+                                reconcilePolicy(latestStartId, explicitStart = false)
+                            }
+                        }
+                    }
+                }
+                Intent.ACTION_POWER_CONNECTED,
+                Intent.ACTION_POWER_DISCONNECTED,
+                BatteryManager.ACTION_CHARGING,
+                BatteryManager.ACTION_DISCHARGING,
+                -> {
+                    lastChargingState = batteryManager.isCharging
+                    serviceScope.launch {
+                        lifecycleMutex.withLock {
+                            reconcilePolicy(latestStartId, explicitStart = false)
+                        }
+                    }
                 }
             }
         }
@@ -88,6 +140,32 @@ class NodeService : Service() {
         )
         foregroundStarted = true
         batteryManager = getSystemService(BatteryManager::class.java)
+        powerManager = getSystemService(PowerManager::class.java)
+        lastChargingState = batteryManager.isCharging
+        lastBatteryPercent = readBatteryPercent()
+        lastThermalStatus = BatteryLimits.currentThermalStatus(powerManager)
+        DataUsageRepository.initialize(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val listener = PowerManager.OnThermalStatusChangedListener { status ->
+                lastThermalStatus = status
+                val policy = NodePolicyRepository.state.value
+                if (!policy.automatic) return@OnThermalStatusChangedListener
+                val shouldPause = BatteryLimits.isThermalPaused(
+                    thermalStatus = status,
+                    pauseOnHot = policy.pauseOnHot,
+                    currentlyPausedForThermal = pausedForThermal,
+                )
+                if (shouldPause != pausedForThermal) {
+                    serviceScope.launch {
+                        lifecycleMutex.withLock {
+                            reconcilePolicy(latestStartId, explicitStart = false)
+                        }
+                    }
+                }
+            }
+            thermalListener = listener
+            runCatching { powerManager?.addThermalStatusListener(listener) }
+        }
         serviceScope.launch {
             for (snapshot in connectivityChannel) {
                 handleConnectivityChanged(snapshot)
@@ -98,6 +176,7 @@ class NodeService : Service() {
         }
         connectivityMonitor.register()
         val powerFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
             addAction(BatteryManager.ACTION_CHARGING)
@@ -215,6 +294,15 @@ class NodeService : Service() {
         connectivityMonitor.unregister()
         connectivityChannel.close()
         runCatching { unregisterReceiver(powerReceiver) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener
+            if (listener != null) {
+                runCatching { powerManager?.removeThermalStatusListener(listener) }
+            }
+            thermalListener = null
+        }
+        DataUsageRepository.flush(this)
+        FreenetQuickSettingsTileService.requestUpdate(this)
         crashRestartJob?.cancel()
         connectivityRestartJob?.cancel()
         watchdogJob?.cancel()
@@ -222,6 +310,9 @@ class NodeService : Service() {
         appInitiatedStop = true
         hasAppliedUploadCap = false
         lastAppliedUploadCap = null
+        lastTrafficSent = 0L
+        lastTrafficReceived = 0L
+        DataUsageRepository.flush(this)
         statusJob?.cancel()
         if (!shutdownCompleted) {
             // The backend stop call blocks. Keep it off the main thread so a
@@ -346,7 +437,10 @@ class NodeService : Service() {
                 }
             }
 
-            if (policy.automatic && !policy.powerEligible(batteryManager.isCharging)) {
+            val isCharging = lastChargingState ?: batteryManager.isCharging
+            if (policy.automatic && !policy.powerEligible(isCharging)) {
+                pausedForBattery = false
+                pausedForThermal = false
                 val reason = "The node is waiting until the phone is charging."
                 if (active) {
                     shutDownNode(startId, keepController = true, waitingDetail = reason)
@@ -354,6 +448,49 @@ class NodeService : Service() {
                     publishControllerState(reason)
                 }
                 return
+            }
+
+            if (policy.automatic) {
+                val batteryPercent = lastBatteryPercent ?: readBatteryPercent()
+                val lowBattery = BatteryLimits.isLowBattery(
+                    batteryPercent = batteryPercent,
+                    isCharging = isCharging,
+                    minPercent = policy.minBatteryPercent,
+                    currentlyPausedForBattery = pausedForBattery,
+                )
+                pausedForBattery = lowBattery
+                if (lowBattery) {
+                    val reason = BatteryLimits.lowBatteryReason(
+                        batteryPercent,
+                        policy.minBatteryPercent,
+                    )
+                    if (active) {
+                        shutDownNode(startId, keepController = true, waitingDetail = reason)
+                    } else {
+                        publishControllerState(reason)
+                    }
+                    return
+                }
+                val thermalStatus = BatteryLimits.currentThermalStatus(powerManager)
+                    .also { lastThermalStatus = it }
+                val thermalPaused = BatteryLimits.isThermalPaused(
+                    thermalStatus = thermalStatus,
+                    pauseOnHot = policy.pauseOnHot,
+                    currentlyPausedForThermal = pausedForThermal,
+                )
+                pausedForThermal = thermalPaused
+                if (thermalPaused) {
+                    val reason = BatteryLimits.thermalReason()
+                    if (active) {
+                        shutDownNode(startId, keepController = true, waitingDetail = reason)
+                    } else {
+                        publishControllerState(reason)
+                    }
+                    return
+                }
+            } else {
+                pausedForBattery = false
+                pausedForThermal = false
             }
 
             if (!policy.networkEligible(connectivity)) {
@@ -467,9 +604,12 @@ class NodeService : Service() {
         val uploadCap = activeProfile.uploadCapBytesPerSec
         lastAppliedUploadCap = uploadCap
         hasAppliedUploadCap = true
+        lastTrafficSent = 0L
+        lastTrafficReceived = 0L
         val startedAt = SystemClock.elapsedRealtime()
         startedAtElapsedRealtimeMs = startedAt
         NodeRepository.publishStarting(startedAt, NodeMode.Network)
+        FreenetQuickSettingsTileService.requestUpdate(this)
         getSharedPreferences(NodeBackup.PREFS, MODE_PRIVATE).edit()
             .putBoolean("was_active", true)
             .apply()
@@ -672,6 +812,14 @@ class NodeService : Service() {
                     crashRestartAttempt = 0
                     natTick += 1
                     val now = SystemClock.elapsedRealtime()
+                    if (natTick == 1) {
+                        serviceScope.launch {
+                            UpdateCheckRepository.checkAutomatic(
+                                this@NodeService,
+                                NodeRepository.state.value.highestSeenPeerVersion,
+                            )
+                        }
+                    }
                     if (natTick == 1 || !hasAppliedUploadCap) {
                         val currentPolicy = NodePolicyRepository.state.value
                         val currentConn = connectivityMonitor.currentSnapshot()
@@ -683,6 +831,7 @@ class NodeService : Service() {
                         if (now - lastDashboardPoll >= DASHBOARD_POLL_INTERVAL_MS || natTick == 1) {
                             lastDashboardPoll = now
                             DashboardStatus.read()?.let { counts ->
+                                recordTrafficDelta(counts.bytesSent, counts.bytesReceived)
                                 NodeRepository.publishDashboardCounts(
                                     connections = counts.connections,
                                     peers = counts.peers,
@@ -693,9 +842,12 @@ class NodeService : Service() {
                                 state = NodeRepository.state.value
                             }
                         }
-                    } else if (natTick == 1 || natTick % 4 == 0) {
-                        NodeRepository.publishNatHint(DashboardHints.natHint())
-                        state = NodeRepository.state.value
+                    } else {
+                        recordTrafficDelta(state.bytesSent, state.bytesReceived)
+                        if (natTick == 1 || natTick % 4 == 0) {
+                            NodeRepository.publishNatHint(DashboardHints.natHint())
+                            state = NodeRepository.state.value
+                        }
                     }
                     if (state.peers > 0) {
                         if (!isGatewayOnlyHint(state.natHint)) {
@@ -743,6 +895,7 @@ class NodeService : Service() {
                 )
                 if (notificationKey != lastNotificationKey) {
                     nodeNotificationManager.update(state)
+                    FreenetQuickSettingsTileService.requestUpdate(this@NodeService)
                     lastNotificationKey = notificationKey
                 }
                 val pollDelay = if (state.state == NodePhase.Starting) {
@@ -765,6 +918,9 @@ class NodeService : Service() {
         appInitiatedStop = true
         hasAppliedUploadCap = false
         lastAppliedUploadCap = null
+        lastTrafficSent = 0L
+        lastTrafficReceived = 0L
+        DataUsageRepository.flush(this)
         getSharedPreferences(NodeBackup.PREFS, MODE_PRIVATE).edit()
             .putBoolean("was_active", false)
             .apply()
@@ -917,7 +1073,36 @@ class NodeService : Service() {
         shutdownCompleted = true
         NodeRepository.publishWaiting(detail, paused)
         nodeNotificationManager.update(NodeRepository.state.value)
+        FreenetQuickSettingsTileService.requestUpdate(this)
         logControllerDetail(detail)
+    }
+
+    private fun readBatteryPercent(): Int? {
+        val capacity = runCatching {
+            batteryManager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        }.getOrDefault(-1)
+        return capacity.takeIf { it in 0..100 }
+    }
+
+    private fun recordTrafficDelta(bytesSent: Long, bytesReceived: Long) {
+        val deltaSent = if (bytesSent >= lastTrafficSent) {
+            bytesSent - lastTrafficSent
+        } else {
+            bytesSent
+        }
+        val deltaReceived = if (bytesReceived >= lastTrafficReceived) {
+            bytesReceived - lastTrafficReceived
+        } else {
+            bytesReceived
+        }
+        lastTrafficSent = bytesSent.coerceAtLeast(0L)
+        lastTrafficReceived = bytesReceived.coerceAtLeast(0L)
+        val totalDelta = deltaSent + deltaReceived
+        if (totalDelta <= 0L) return
+        val policy = NodePolicyRepository.state.value
+        val onWifi = connectivityMonitor.currentSnapshot()
+            .usesWifiProfile(policy.treatMeteredWifiAsOffWifi)
+        DataUsageRepository.recordDelta(this, totalDelta, onWifi)
     }
 
     private fun logControllerDetail(detail: String) {
@@ -945,6 +1130,7 @@ class NodeService : Service() {
             foregroundStarted = false
         }
         nodeNotificationManager.cancel()
+        FreenetQuickSettingsTileService.requestUpdate(this)
     }
 
     private fun responseIsSuccessful(response: String): Boolean =

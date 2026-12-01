@@ -13,6 +13,7 @@ class FreenetApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashReportOffer.initialize(this)
+        DataUsageRepository.initialize(this)
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             runCatching { CrashReportOffer.noteThrowable(this, error) }

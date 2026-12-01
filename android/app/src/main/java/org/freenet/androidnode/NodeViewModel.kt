@@ -188,6 +188,18 @@ class NodeViewModel(application: Application) : AndroidViewModel(application) {
         NodeRepository.setTreatMeteredWifiAsOffWifi(getApplication(), enabled)
     }
 
+    fun setMinBatteryPercent(percent: Int) {
+        NodeRepository.setMinBatteryPercent(getApplication(), percent)
+    }
+
+    fun setPauseOnHot(enabled: Boolean) {
+        NodeRepository.setPauseOnHot(getApplication(), enabled)
+    }
+
+    fun setAutoStartOnLink(enabled: Boolean) {
+        NodeRepository.setAutoStartOnLink(getApplication(), enabled)
+    }
+
     fun setScheduleEveryHours(hours: Int) {
         NodeRepository.setScheduleEveryHours(getApplication(), hours)
     }

@@ -401,13 +401,9 @@ internal fun <T> CompactChoiceRow(
 }
 
 @Composable
-internal fun PolicyControls(
+internal fun PowerPolicySection(
     policies: NodePolicyState,
-    connectivity: ConnectivitySnapshot? = null,
     onPowerPolicy: (NodePowerPolicy) -> Unit,
-    onWifiBandwidth: (BandwidthProfile) -> Unit,
-    onOffWifiBandwidth: (BandwidthProfile) -> Unit,
-    onTreatMeteredWifiAsOffWifi: (Boolean) -> Unit,
     onScheduleEveryHours: (Int) -> Unit,
     onScheduleOnMinutes: (Int) -> Unit,
     scheduleWaiting: Boolean,
@@ -415,8 +411,6 @@ internal fun PolicyControls(
     startOnBoot: Boolean,
     onStartOnBoot: (Boolean) -> Unit,
 ) {
-    var editingCustomTarget by remember { mutableStateOf<String?>(null) }
-
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.node_runs_when), style = MaterialTheme.typography.titleMedium)
         PowerChoiceRow(
@@ -478,7 +472,102 @@ internal fun PolicyControls(
             stringResource(R.string.start_on_boot_hint),
             style = MaterialTheme.typography.bodySmall,
         )
-        HorizontalDivider()
+    }
+}
+
+@Composable
+internal fun FreenetLinksSettingsSection(
+    openWith: OpenWith,
+    onOpenWith: (OpenWith) -> Unit,
+    autoStartOnLink: Boolean,
+    onAutoStartOnLink: (Boolean) -> Unit,
+    onOpenSystemLinkSettings: () -> Unit,
+) {
+    var showOpenWithMenu by remember { mutableStateOf(false) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(stringResource(R.string.freenet_links_title), style = MaterialTheme.typography.titleMedium)
+        Box(modifier = Modifier.fillMaxWidth()) {
+            val labelRes = when (openWith) {
+                OpenWith.BROWSER -> R.string.open_in_browser
+                OpenWith.APP -> R.string.open_in_app
+                OpenWith.ASK -> R.string.open_ask
+            }
+            OutlinedButton(
+                onClick = { showOpenWithMenu = true },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.open_with) + ": " + stringResource(labelRes),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text("▾", modifier = Modifier.padding(start = 6.dp))
+                }
+            }
+            DropdownMenu(
+                expanded = showOpenWithMenu,
+                onDismissRequest = { showOpenWithMenu = false },
+            ) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.open_in_browser)) },
+                    onClick = {
+                        onOpenWith(OpenWith.BROWSER)
+                        showOpenWithMenu = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.open_in_app)) },
+                    onClick = {
+                        onOpenWith(OpenWith.APP)
+                        showOpenWithMenu = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.open_ask)) },
+                    onClick = {
+                        onOpenWith(OpenWith.ASK)
+                        showOpenWithMenu = false
+                    },
+                )
+            }
+        }
+        SettingsCheckbox(
+            checked = autoStartOnLink,
+            label = stringResource(R.string.auto_start_on_link),
+            onCheckedChange = onAutoStartOnLink,
+        )
+        OutlinedButton(
+            onClick = onOpenSystemLinkSettings,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(stringResource(R.string.open_default_link_settings))
+        }
+        Text(
+            stringResource(R.string.freenet_links_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
+internal fun NetworkBandwidthSection(
+    policies: NodePolicyState,
+    connectivity: ConnectivitySnapshot?,
+    dataUsage: DataUsageState,
+    onPowerPolicy: (NodePowerPolicy) -> Unit,
+    onWifiBandwidth: (BandwidthProfile) -> Unit,
+    onOffWifiBandwidth: (BandwidthProfile) -> Unit,
+    onTreatMeteredWifiAsOffWifi: (Boolean) -> Unit,
+) {
+    var editingCustomTarget by remember { mutableStateOf<String?>(null) }
+
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.network_bandwidth), style = MaterialTheme.typography.titleMedium)
         BandwidthProfileSelector(
             label = stringResource(R.string.bandwidth_on_wifi),
@@ -514,6 +603,26 @@ internal fun PolicyControls(
         )
         Text(
             stringResource(R.string.network_bandwidth_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            stringResource(R.string.data_usage_heading),
+            style = MaterialTheme.typography.labelLarge,
+        )
+        Text(
+            stringResource(
+                R.string.data_usage_today,
+                formatTrafficBytes(dataUsage.todayWifiBytes),
+                formatTrafficBytes(dataUsage.todayOffWifiBytes),
+            ),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            stringResource(
+                R.string.data_usage_month,
+                formatTrafficBytes(dataUsage.monthWifiBytes),
+                formatTrafficBytes(dataUsage.monthOffWifiBytes),
+            ),
             style = MaterialTheme.typography.bodySmall,
         )
         if (policies.hasNetworkOffProfile && policies.power == NodePowerPolicy.Manual) {
@@ -555,6 +664,44 @@ internal fun PolicyControls(
                 editingCustomTarget = null
             },
             onDismiss = { editingCustomTarget = null },
+        )
+    }
+}
+
+@Composable
+internal fun BatteryProtectionSection(
+    minBatteryPercent: Int,
+    onMinBatteryPercent: (Int) -> Unit,
+    pauseOnHot: Boolean,
+    onPauseOnHot: (Boolean) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            stringResource(R.string.battery_protection_title),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            stringResource(R.string.min_battery_label),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        CompactChoiceRow(
+            options = BatteryLimits.Options,
+            selected = if (minBatteryPercent in BatteryLimits.Options) {
+                minBatteryPercent
+            } else {
+                BatteryLimits.DefaultMinPercent
+            },
+            label = BatteryLimits::optionLabel,
+            onSelect = onMinBatteryPercent,
+        )
+        SettingsCheckbox(
+            checked = pauseOnHot,
+            label = stringResource(R.string.pause_on_hot_label),
+            onCheckedChange = onPauseOnHot,
+        )
+        Text(
+            stringResource(R.string.battery_protection_hint),
+            style = MaterialTheme.typography.bodySmall,
         )
     }
 }

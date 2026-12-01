@@ -1,5 +1,6 @@
 package org.freenet.androidnode
 
+import android.content.Intent
 import android.net.Uri
 
 /**
@@ -32,6 +33,10 @@ internal object FreenetOpenLink {
         """^freenet:(?://)?(.+)$""",
         RegexOption.IGNORE_CASE,
     )
+    private val LOCAL_CONTRACT_PATTERN = Regex(
+        """^http://127\.0\.0\.1:7509/v1/contract/web/(.+)$""",
+        RegexOption.IGNORE_CASE,
+    )
     private val ALLOWED_REST_PATTERN = Regex(
         """^[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%{}|^]*$""",
     )
@@ -46,6 +51,48 @@ internal object FreenetOpenLink {
         if (!isValidContractId(id) || !isValidRest(rest)) return null
         val normalizedRest = if (rest.startsWith("/")) rest else "/$rest"
         return LOCAL_WEB_PREFIX + id + normalizedRest
+    }
+
+    /**
+     * Extracts the first valid Freenet link (`freenet:...`, `freenet.org/open#...`,
+     * or `http://127.0.0.1:7509/v1/contract/web/...`) from a raw link or shared
+     * plain-text message.
+     */
+    fun extractFromText(raw: String?): String? {
+        val text = raw?.trim() ?: return null
+        if (text.isEmpty()) return null
+        resolveSingleCandidate(text)?.let { return it }
+        for (token in text.split(Regex("""\s+"""))) {
+            val cleaned = token.trimStart('<', '(', '[', '"', '\'')
+                .trimEnd('>', ')', ']', '"', '\'', '.', ',', ';', '!', '?')
+            resolveSingleCandidate(cleaned)?.let { return it }
+        }
+        return null
+    }
+
+    fun extractFromIntent(intent: Intent?): String? {
+        if (intent == null) return null
+        return when (intent.action) {
+            Intent.ACTION_VIEW -> extractFromText(intent.dataString)
+            Intent.ACTION_SEND -> {
+                val extra = intent.getStringExtra(Intent.EXTRA_TEXT)
+                extractFromText(extra) ?: extractFromText(intent.getStringExtra(Intent.EXTRA_SUBJECT))
+            }
+            else -> null
+        }
+    }
+
+    private fun resolveSingleCandidate(candidate: String): String? {
+        if (candidate.isEmpty()) return null
+        toLocalUrl(candidate)?.let { return it }
+        LOCAL_CONTRACT_PATTERN.matchEntire(candidate)?.let { match ->
+            val (id, rest) = splitPayload(match.groupValues[1])
+            if (isValidContractId(id) && isValidRest(rest)) {
+                val normalizedRest = if (rest.startsWith("/")) rest else "/$rest"
+                return LOCAL_WEB_PREFIX + id + normalizedRest
+            }
+        }
+        return null
     }
 
     private fun extractPayload(url: String): String? {

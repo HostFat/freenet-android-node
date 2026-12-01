@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -43,6 +44,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.HorizontalDivider
@@ -51,8 +53,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberDrawerState
@@ -92,6 +96,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.math.abs
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
 // Android honors at most 200dp of a left-edge exclusion, and only the bottom
@@ -103,10 +110,13 @@ private val MenuEdgeOpenDrag = 48.dp
 
 class MainActivity : ComponentActivity() {
     private val nodeViewModel: NodeViewModel by viewModels()
+    private val mutableIncomingLink = MutableStateFlow<String?>(null)
+    private val incomingLink: StateFlow<String?> = mutableIncomingLink.asStateFlow()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
+        captureIncomingLink(intent)
         setContent {
             MaterialTheme(
                 colorScheme = if (isSystemInDarkTheme()) {
@@ -120,7 +130,11 @@ class MainActivity : ComponentActivity() {
                         mutableStateOf(AlphaDisclaimerAcceptance.isAccepted(this@MainActivity))
                     }
                     if (disclaimerAccepted) {
-                        NodeScreen(nodeViewModel)
+                        NodeScreen(
+                            nodeViewModel = nodeViewModel,
+                            incomingLinkFlow = incomingLink,
+                            onConsumeIncomingLink = { mutableIncomingLink.value = null },
+                        )
                     } else {
                         AlphaDisclaimerDialog(
                             onAccept = {
@@ -133,14 +147,31 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        captureIncomingLink(intent)
+    }
+
+    private fun captureIncomingLink(intent: Intent?) {
+        val localUrl = FreenetOpenLink.extractFromIntent(intent) ?: return
+        mutableIncomingLink.value = localUrl
+    }
 }
 
 @Composable
-private fun NodeScreen(nodeViewModel: NodeViewModel) {
+private fun NodeScreen(
+    nodeViewModel: NodeViewModel,
+    incomingLinkFlow: StateFlow<String?>,
+    onConsumeIncomingLink: () -> Unit,
+) {
     val context = LocalContext.current
     val nodeState by nodeViewModel.state.collectAsState()
     val crashReportPending by CrashReportOffer.pending.collectAsState()
     val policyState by nodeViewModel.policies.collectAsState()
+    val dataUsage by DataUsageRepository.state.collectAsState()
+    val incomingLink by incomingLinkFlow.collectAsState()
     val updateState by UpdateCheckRepository.state.collectAsState()
     val includePrereleases by UpdateCheckRepository.includePrereleases.collectAsState()
     val updateInstallState by nodeViewModel.updateInstall.collectAsState()
@@ -151,8 +182,11 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
 
     var restrictionSnapshot by remember { mutableStateOf(readRestrictionSnapshot(context)) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val drawerScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var showDrawerSettings by rememberSaveable { mutableStateOf(false) }
+    var openWithPref by remember { mutableStateOf(FreenetSites.openWith(context)) }
     var showDiagnostics by rememberSaveable { mutableStateOf(false) }
     var showSites by rememberSaveable { mutableStateOf(false) }
     var showConfigEditor by rememberSaveable { mutableStateOf(false) }
@@ -165,6 +199,10 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
     var crashComment by rememberSaveable { mutableStateOf("") }
     var configFingerprint by remember { mutableStateOf(ConfigToml.fingerprint(context)) }
     var awaitingExternalConfigEdit by rememberSaveable { mutableStateOf(false) }
+    var autoStartedForLink by remember { mutableStateOf<String?>(null) }
+    var askViewerForLink by remember { mutableStateOf<String?>(null) }
+    var offerSaveLink by remember { mutableStateOf<String?>(null) }
+    var saveLinkName by remember { mutableStateOf("") }
 
     val showingSubPanel = showDiagnostics || showConfigEditor || showSites
 
@@ -294,10 +332,68 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
 
     BackHandler(enabled = drawerState.isOpen || showingSubPanel) {
         when {
+            drawerState.isOpen && showDrawerSettings -> showDrawerSettings = false
             drawerState.isOpen -> closeDrawer()
             showConfigEditor -> showConfigEditor = false
             showSites -> showSites = false
             else -> showDiagnostics = false
+        }
+    }
+
+    fun openExternalBrowserUrl(url: String) {
+        val normalized = SiteActivity.normalizeContractUrl(url)
+        val launched = runCatching {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
+        }.isSuccess
+        if (launched) {
+            val root = SiteActivity.contractRoot(normalized)
+            val savedRoots = SiteActivity.buildSavedSiteNamesByRoot(FreenetSites.load(context))
+            if (root != null && !savedRoots.containsKey(root)) {
+                saveLinkName = ""
+                offerSaveLink = root
+            }
+        }
+    }
+
+    fun openSystemDefaultLinkSettings() {
+        val packageUri = Uri.parse("package:${context.packageName}")
+        val opened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, packageUri),
+                )
+            }.isSuccess
+        } else {
+            false
+        }
+        if (!opened) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri),
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(incomingLink, nodeState.state, policyState.autoStartOnLink) {
+        val target = incomingLink ?: return@LaunchedEffect
+        if (nodeState.state == NodePhase.RunningNetwork) {
+            autoStartedForLink = null
+            onConsumeIncomingLink()
+            when (FreenetSites.openWith(context)) {
+                OpenWith.BROWSER -> openExternalBrowserUrl(target)
+                OpenWith.APP -> context.startActivity(
+                    SiteActivity.intent(context, FreenetSite("", target)),
+                )
+                OpenWith.ASK -> askViewerForLink = target
+            }
+        } else if (
+            policyState.autoStartOnLink &&
+            nodeState.state != NodePhase.Starting &&
+            autoStartedForLink != target
+        ) {
+            autoStartedForLink = target
+            withNotificationPermission(nodeViewModel::startNetworkNode)
         }
     }
 
@@ -324,6 +420,17 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
             MenuEdgeHint.markOpened(context)
             menuSeen.value = true
             menuPeek.snapTo(0f)
+            openWithPref = FreenetSites.openWith(context)
+            DataUsageRepository.refresh(context)
+        } else if (drawerState.currentValue == DrawerValue.Closed) {
+            showDrawerSettings = false
+        }
+    }
+    LaunchedEffect(showDrawerSettings) {
+        drawerScroll.scrollTo(0)
+        if (showDrawerSettings) {
+            openWithPref = FreenetSites.openWith(context)
+            DataUsageRepository.refresh(context)
         }
     }
     LaunchedEffect(menuSeen.value, showingSubPanel, changelogLine) {
@@ -348,274 +455,338 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
                         .windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
                         )
-                        .verticalScroll(rememberScrollState())
+                        .verticalScroll(drawerScroll)
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.ic_freenet_logo),
-                            contentDescription = null,
-                            modifier = Modifier.height(32.dp),
-                        )
-                        Column {
+                    if (showDrawerSettings) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            OutlinedButton(onClick = { showDrawerSettings = false }) {
+                                Text("← " + stringResource(R.string.drawer_back))
+                            }
                             Text(
-                                stringResource(R.string.app_name),
+                                stringResource(R.string.settings_title),
                                 style = MaterialTheme.typography.titleLarge,
                             )
-                            Text(
-                                stringResource(R.string.unofficial_not_affiliated),
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                            )
                         }
-                    }
-                    val blockReason = menuBlockReason(
-                        status = nodeState.state,
-                        detail = nodeState.detail,
-                        lastNetworkError = nodeState.lastNetworkError,
-                        udpPortInUse = nodeState.udpPortInUse,
-                    )
-                    if (blockReason != null) {
-                        Text(
-                            blockReason,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                    val scheduleLine = scheduleMenuLine(scheduleNowMs, policyState)
-                    if (
-                        scheduleLine != null &&
-                        scheduleLine != blockReason &&
-                        (scheduleLine.startsWith("The node stays on") ||
-                            scheduleLine.startsWith("Waiting for a connection"))
-                    ) {
-                        Text(
-                            scheduleLine,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            style = MaterialTheme.typography.bodyLarge,
-                        )
-                    }
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                drawerState.close()
-                                showSites = true
-                                showDiagnostics = false
-                                showConfigEditor = false
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.freenet_sites))
-                    }
-                    HorizontalDivider()
-                    NodeControlStrip(
-                        state = nodeState,
-                        lastUpEpochMs = policyState.lastNetworkUpEpochMs,
-                        resetMessage = resetMessage,
-                        onStartNetwork = {
-                            withNotificationPermission(nodeViewModel::startNetworkNode)
-                        },
-                        onStop = nodeViewModel::stopNode,
-                        onRestart = {
-                            withNotificationPermission(nodeViewModel::restartNetworkNode)
-                        },
-                        crashReportPending = crashReportPending,
-                        onDismissCrashLog = {
-                            CrashReportOffer.clear(context)
-                            nodeViewModel.clearCrashUploadState()
-                        },
-                        onSendCrashLog = {
-                            crashComment = presetCrashReportComment(appVersionName(context))
-                            nodeViewModel.clearCrashUploadState()
-                            showCrashDialog = true
-                        },
-                        onCopyFingerprint = { fingerprint ->
-                            copyToClipboard(context, fingerprint)
-                        },
-                        onUseSavedUdp = { applyUdpFallback(UdpPortMode.Saved) },
-                        onUseRandomUdp = { applyUdpFallback(UdpPortMode.Random) },
-                    )
-                    HorizontalDivider()
-                    PolicyControls(
-                        policies = policyState,
-                        connectivity = liveConnectivity,
-                        onPowerPolicy = { policy ->
-                            if (policy == NodePowerPolicy.Manual) {
-                                nodeViewModel.setPowerPolicy(policy)
-                            } else {
-                                withNotificationPermission {
+                        HorizontalDivider()
+                        PowerPolicySection(
+                            policies = policyState,
+                            onPowerPolicy = { policy ->
+                                if (policy == NodePowerPolicy.Manual) {
                                     nodeViewModel.setPowerPolicy(policy)
+                                } else {
+                                    withNotificationPermission {
+                                        nodeViewModel.setPowerPolicy(policy)
+                                    }
                                 }
-                            }
-                        },
-                        onWifiBandwidth = nodeViewModel::setWifiBandwidth,
-                        onOffWifiBandwidth = nodeViewModel::setOffWifiBandwidth,
-                        onTreatMeteredWifiAsOffWifi = nodeViewModel::setTreatMeteredWifiAsOffWifi,
-                        onScheduleEveryHours = nodeViewModel::setScheduleEveryHours,
-                        onScheduleOnMinutes = nodeViewModel::setScheduleOnMinutes,
-                        scheduleWaiting = scheduleConnectNowVisible(scheduleNowMs, policyState),
-                        onConnectNow = {
-                            withNotificationPermission(nodeViewModel::startNetworkNode)
-                        },
-                        startOnBoot = policyState.startOnBoot,
-                        onStartOnBoot = nodeViewModel::setStartOnBoot,
-                    )
-                    HorizontalDivider()
-                    BackgroundLimitsPanel(
-                        snapshot = restrictionSnapshot,
-                        onOpenSettings = {
-                            openRestrictionSettings(context, restrictionSnapshot)
-                            closeDrawer()
-                        },
-                        onOpenGuide = { showExternalGuideConfirm = true },
-                    )
-                    HorizontalDivider()
-                    SettingsCheckbox(
-                        checked = policyState.notifyUpdate,
-                        label = stringResource(R.string.notify_update),
-                        onCheckedChange = nodeViewModel::setNotifyUpdate,
-                    )
-                    OutlinedButton(
-                        enabled = !updateState.checking,
-                        onClick = {
-                            scope.launch {
-                                UpdateCheckRepository.checkManual(
-                                    context,
-                                    nodeState.highestSeenPeerVersion,
-                                )
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(
-                            if (updateState.checking) {
-                                stringResource(R.string.checking_updates)
-                            } else {
-                                stringResource(R.string.check_for_updates)
+                            },
+                            onScheduleEveryHours = nodeViewModel::setScheduleEveryHours,
+                            onScheduleOnMinutes = nodeViewModel::setScheduleOnMinutes,
+                            scheduleWaiting = scheduleConnectNowVisible(scheduleNowMs, policyState),
+                            onConnectNow = {
+                                withNotificationPermission(nodeViewModel::startNetworkNode)
+                            },
+                            startOnBoot = policyState.startOnBoot,
+                            onStartOnBoot = nodeViewModel::setStartOnBoot,
+                        )
+                        HorizontalDivider()
+                        FreenetLinksSettingsSection(
+                            openWith = openWithPref,
+                            onOpenWith = { selected ->
+                                openWithPref = selected
+                                FreenetSites.setOpenWith(context, selected)
+                            },
+                            autoStartOnLink = policyState.autoStartOnLink,
+                            onAutoStartOnLink = nodeViewModel::setAutoStartOnLink,
+                            onOpenSystemLinkSettings = {
+                                openSystemDefaultLinkSettings()
+                                closeDrawer()
                             },
                         )
-                    }
-                    updateState.message?.let { message ->
+                        HorizontalDivider()
+                        NetworkBandwidthSection(
+                            policies = policyState,
+                            connectivity = liveConnectivity,
+                            dataUsage = dataUsage,
+                            onPowerPolicy = { policy ->
+                                if (policy == NodePowerPolicy.Manual) {
+                                    nodeViewModel.setPowerPolicy(policy)
+                                } else {
+                                    withNotificationPermission {
+                                        nodeViewModel.setPowerPolicy(policy)
+                                    }
+                                }
+                            },
+                            onWifiBandwidth = nodeViewModel::setWifiBandwidth,
+                            onOffWifiBandwidth = nodeViewModel::setOffWifiBandwidth,
+                            onTreatMeteredWifiAsOffWifi = nodeViewModel::setTreatMeteredWifiAsOffWifi,
+                        )
+                        HorizontalDivider()
+                        BackgroundLimitsPanel(
+                            snapshot = restrictionSnapshot,
+                            onOpenSettings = {
+                                openRestrictionSettings(context, restrictionSnapshot)
+                                closeDrawer()
+                            },
+                            onOpenGuide = { showExternalGuideConfirm = true },
+                        )
+                        BatteryProtectionSection(
+                            minBatteryPercent = policyState.minBatteryPercent,
+                            onMinBatteryPercent = nodeViewModel::setMinBatteryPercent,
+                            pauseOnHot = policyState.pauseOnHot,
+                            onPauseOnHot = nodeViewModel::setPauseOnHot,
+                        )
+                        HorizontalDivider()
                         Text(
-                            message,
+                            stringResource(R.string.updates_section_title),
+                            style = MaterialTheme.typography.titleMedium,
+                        )
+                        SettingsCheckbox(
+                            checked = policyState.notifyUpdate,
+                            label = stringResource(R.string.notify_update),
+                            onCheckedChange = nodeViewModel::setNotifyUpdate,
+                        )
+                        Text(
+                            stringResource(R.string.updates_auto_check_hint),
                             style = MaterialTheme.typography.bodySmall,
                         )
-                    }
-                    val apkVersion = updateState.apkVersion
-                    if (apkVersion != null) {
-                        Button(
-                            enabled = !updateInstallState.installing,
-                            onClick = { nodeViewModel.downloadAndInstallUpdate(apkVersion) },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                if (updateInstallState.installing) {
-                                    stringResource(R.string.update_downloading)
-                                } else {
-                                    stringResource(R.string.update_download_install)
-                                },
-                            )
-                        }
-                        if (updateInstallState.installing) {
-                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                            val progress = updateInstallState.progress
-                            if (progress != null && progress.total > 0) {
-                                val percent = (progress.downloaded * 100 / progress.total)
-                                    .coerceIn(0, 100)
-                                Text(
-                                    "$percent%",
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            }
-                        }
-                        if (updateInstallState.installStarted) {
-                            Text(
-                                stringResource(R.string.update_install_started),
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                        updateInstallState.error?.let { error ->
-                            Text(
-                                stringResource(R.string.update_download_failed, error),
-                                color = MaterialTheme.colorScheme.error,
-                                style = MaterialTheme.typography.bodySmall,
-                            )
-                        }
-                    }
-                    val releaseUrl = updateState.releaseUrl?.takeIf { it.isNotBlank() }
-                    if (releaseUrl != null) {
-                        Button(
+                        OutlinedButton(
+                            enabled = !updateState.checking,
                             onClick = {
-                                runCatching {
-                                    context.startActivity(
-                                        Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)),
+                                scope.launch {
+                                    UpdateCheckRepository.checkManual(
+                                        context,
+                                        nodeState.highestSeenPeerVersion,
                                     )
                                 }
                             },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
-                            Text(stringResource(R.string.open_github_release))
+                            Text(
+                                if (updateState.checking) {
+                                    stringResource(R.string.checking_updates)
+                                } else {
+                                    stringResource(R.string.check_for_updates)
+                                },
+                            )
                         }
-                    }
-                    updateState.lastError?.let { error ->
+                        updateState.message?.let { message ->
+                            Text(
+                                message,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        val apkVersion = updateState.apkVersion
+                        if (apkVersion != null) {
+                            Button(
+                                enabled = !updateInstallState.installing,
+                                onClick = { nodeViewModel.downloadAndInstallUpdate(apkVersion) },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    if (updateInstallState.installing) {
+                                        stringResource(R.string.update_downloading)
+                                    } else {
+                                        stringResource(R.string.update_download_install)
+                                    },
+                                )
+                            }
+                            if (updateInstallState.installing) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                val progress = updateInstallState.progress
+                                if (progress != null && progress.total > 0) {
+                                    val percent = (progress.downloaded * 100 / progress.total)
+                                        .coerceIn(0, 100)
+                                    Text(
+                                        "$percent%",
+                                        style = MaterialTheme.typography.bodySmall,
+                                    )
+                                }
+                            }
+                            if (updateInstallState.installStarted) {
+                                Text(
+                                    stringResource(R.string.update_install_started),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                            updateInstallState.error?.let { error ->
+                                Text(
+                                    stringResource(R.string.update_download_failed, error),
+                                    color = MaterialTheme.colorScheme.error,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                        val releaseUrl = updateState.releaseUrl?.takeIf { it.isNotBlank() }
+                        if (releaseUrl != null) {
+                            Button(
+                                onClick = {
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Intent.ACTION_VIEW, Uri.parse(releaseUrl)),
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(stringResource(R.string.open_github_release))
+                            }
+                        }
+                        updateState.lastError?.let { error ->
+                            Text(
+                                error,
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                    } else {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.ic_freenet_logo),
+                                contentDescription = null,
+                                modifier = Modifier.height(32.dp),
+                            )
+                            Column {
+                                Text(
+                                    stringResource(R.string.app_name),
+                                    style = MaterialTheme.typography.titleLarge,
+                                )
+                                Text(
+                                    stringResource(R.string.unofficial_not_affiliated),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
+                        }
+                        val blockReason = menuBlockReason(
+                            status = nodeState.state,
+                            detail = nodeState.detail,
+                            lastNetworkError = nodeState.lastNetworkError,
+                            udpPortInUse = nodeState.udpPortInUse,
+                        )
+                        if (blockReason != null) {
+                            Text(
+                                blockReason,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                        val scheduleLine = scheduleMenuLine(scheduleNowMs, policyState)
+                        if (
+                            scheduleLine != null &&
+                            scheduleLine != blockReason &&
+                            (scheduleLine.startsWith("The node stays on") ||
+                                scheduleLine.startsWith("Waiting for a connection"))
+                        ) {
+                            Text(
+                                scheduleLine,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.bodyLarge,
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    drawerState.close()
+                                    showSites = true
+                                    showDiagnostics = false
+                                    showConfigEditor = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.freenet_sites))
+                        }
+                        HorizontalDivider()
+                        NodeControlStrip(
+                            state = nodeState,
+                            lastUpEpochMs = policyState.lastNetworkUpEpochMs,
+                            resetMessage = resetMessage,
+                            onStartNetwork = {
+                                withNotificationPermission(nodeViewModel::startNetworkNode)
+                            },
+                            onStop = nodeViewModel::stopNode,
+                            onRestart = {
+                                withNotificationPermission(nodeViewModel::restartNetworkNode)
+                            },
+                            crashReportPending = crashReportPending,
+                            onDismissCrashLog = {
+                                CrashReportOffer.clear(context)
+                                nodeViewModel.clearCrashUploadState()
+                            },
+                            onSendCrashLog = {
+                                crashComment = presetCrashReportComment(appVersionName(context))
+                                nodeViewModel.clearCrashUploadState()
+                                showCrashDialog = true
+                            },
+                            onCopyFingerprint = { fingerprint ->
+                                copyToClipboard(context, fingerprint)
+                            },
+                            onUseSavedUdp = { applyUdpFallback(UdpPortMode.Saved) },
+                            onUseRandomUdp = { applyUdpFallback(UdpPortMode.Random) },
+                        )
+                        HorizontalDivider()
+                        OutlinedButton(
+                            onClick = { showDrawerSettings = true },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.settings_title))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    drawerState.close()
+                                    showSites = false
+                                    showDiagnostics = true
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.for_nerds_title))
+                        }
+                        val appVersion = remember {
+                            runCatching {
+                                context.packageManager.getPackageInfo(context.packageName, 0).versionName
+                            }.getOrNull()
+                        }
+                        val nodeVersion = remember { NodeBackend.coreVersion() }
+                        val (appLabel, nodeLabel) = panelVersionLabels(appVersion, nodeVersion)
+                        val versionLink = SpanStyle(
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                        )
                         Text(
-                            error,
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall,
+                            buildAnnotatedString {
+                                withLink(
+                                    LinkAnnotation.Url(
+                                        APP_REPO_URL,
+                                        TextLinkStyles(style = versionLink),
+                                    ),
+                                ) {
+                                    append(appLabel)
+                                }
+                                append(" · ")
+                                withLink(
+                                    LinkAnnotation.Url(
+                                        CORE_REPO_URL,
+                                        TextLinkStyles(style = versionLink),
+                                    ),
+                                ) {
+                                    append(nodeLabel)
+                                }
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall,
                         )
                     }
-                    HorizontalDivider()
-                    OutlinedButton(
-                        onClick = {
-                            scope.launch {
-                                drawerState.close()
-                                showSites = false
-                                showDiagnostics = true
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text(stringResource(R.string.for_nerds_title))
-                    }
-                    val appVersion = remember {
-                        runCatching {
-                            context.packageManager.getPackageInfo(context.packageName, 0).versionName
-                        }.getOrNull()
-                    }
-                    val nodeVersion = remember { NodeBackend.coreVersion() }
-                    val (appLabel, nodeLabel) = panelVersionLabels(appVersion, nodeVersion)
-                    val versionLink = SpanStyle(
-                        color = MaterialTheme.colorScheme.primary,
-                        textDecoration = TextDecoration.Underline,
-                    )
-                    Text(
-                        buildAnnotatedString {
-                            withLink(
-                                LinkAnnotation.Url(
-                                    APP_REPO_URL,
-                                    TextLinkStyles(style = versionLink),
-                                ),
-                            ) {
-                                append(appLabel)
-                            }
-                            append(" · ")
-                            withLink(
-                                LinkAnnotation.Url(
-                                    CORE_REPO_URL,
-                                    TextLinkStyles(style = versionLink),
-                                ),
-                            ) {
-                                append(nodeLabel)
-                            }
-                        },
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall,
-                    )
                 }
             }
         },
@@ -850,6 +1021,119 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
                 closeDrawer()
             },
             onDismiss = { showExternalGuideConfirm = false },
+        )
+    }
+
+    val pendingLink = incomingLink
+    if (pendingLink != null && nodeState.state != NodePhase.RunningNetwork) {
+        val starting = nodeState.state == NodePhase.Starting || autoStartedForLink == pendingLink
+        AlertDialog(
+            onDismissRequest = {
+                autoStartedForLink = null
+                onConsumeIncomingLink()
+            },
+            title = { Text(stringResource(R.string.open_in_freenet)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        if (starting) {
+                            stringResource(R.string.opening_link_starting_node)
+                        } else {
+                            stringResource(R.string.opening_link_start_prompt)
+                        },
+                    )
+                    if (starting) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {
+                if (!starting) {
+                    Button(
+                        onClick = {
+                            autoStartedForLink = pendingLink
+                            withNotificationPermission(nodeViewModel::startNetworkNode)
+                        },
+                    ) {
+                        Text(stringResource(R.string.yes))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        autoStartedForLink = null
+                        onConsumeIncomingLink()
+                    },
+                ) {
+                    Text(stringResource(R.string.external_guide_cancel))
+                }
+            },
+        )
+    }
+
+    askViewerForLink?.let { url ->
+        AlertDialog(
+            onDismissRequest = { askViewerForLink = null },
+            title = { Text(stringResource(R.string.open_in_freenet)) },
+            text = { Text(url, style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        askViewerForLink = null
+                        openExternalBrowserUrl(url)
+                    },
+                ) {
+                    Text(stringResource(R.string.open_in_browser))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        askViewerForLink = null
+                        context.startActivity(SiteActivity.intent(context, FreenetSite("", url)))
+                    },
+                ) {
+                    Text(stringResource(R.string.open_in_app))
+                }
+            },
+        )
+    }
+
+    offerSaveLink?.let { rootUrl ->
+        AlertDialog(
+            onDismissRequest = { offerSaveLink = null },
+            title = { Text(stringResource(R.string.opening_link_save_prompt_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        stringResource(R.string.opening_link_save_prompt_body),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    OutlinedTextField(
+                        value = saveLinkName,
+                        onValueChange = { saveLinkName = it },
+                        label = { Text(stringResource(R.string.site_name)) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        FreenetSites.add(context, saveLinkName, rootUrl)
+                        offerSaveLink = null
+                    },
+                ) {
+                    Text(stringResource(R.string.add_site_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { offerSaveLink = null }) {
+                    Text(stringResource(R.string.external_guide_cancel))
+                }
+            },
         )
     }
 }

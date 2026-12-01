@@ -92,6 +92,7 @@ internal fun DiagnosticsPanel(
     val panelScope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf("Collecting diagnostics…") }
     var logs by remember { mutableStateOf("Collecting logs…") }
+    var storage by remember { mutableStateOf<StorageBreakdown?>(null) }
     var showLogs by remember { mutableStateOf(false) }
     var identityMessage by remember { mutableStateOf<String?>(null) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
@@ -156,6 +157,10 @@ internal fun DiagnosticsPanel(
                 delay(2_000)
             }
         }
+    }
+
+    LaunchedEffect(Unit) {
+        storage = withContext(Dispatchers.IO) { NodeStorageStats.measure(context) }
     }
 
     BackHandler(enabled = showLogs) {
@@ -433,6 +438,57 @@ internal fun DiagnosticsPanel(
             stringResource(R.string.include_prereleases_hint),
             style = MaterialTheme.typography.bodySmall,
         )
+        HorizontalDivider()
+        Text(
+            stringResource(R.string.storage_heading),
+            style = MaterialTheme.typography.titleMedium,
+        )
+        Text(
+            stringResource(R.string.storage_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        val measured = storage
+        if (measured == null) {
+            Text("Calculating disk usage…", style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text(
+                stringResource(R.string.storage_total, formatTrafficBytes(measured.totalBytes)),
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+                stringResource(R.string.storage_db, formatTrafficBytes(measured.dbBytes)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(R.string.storage_contracts, formatTrafficBytes(measured.contractsBytes)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(R.string.storage_delegates, formatTrafficBytes(measured.delegatesBytes)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(R.string.storage_secrets, formatTrafficBytes(measured.secretsBytes)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(R.string.storage_logs, formatTrafficBytes(measured.logsBytes)),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            Text(
+                stringResource(
+                    R.string.storage_wasmtime,
+                    formatTrafficBytes(measured.wasmtimeCacheBytes),
+                ),
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (measured.otherBytes > 0L) {
+                Text(
+                    stringResource(R.string.storage_other, formatTrafficBytes(measured.otherBytes)),
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
+        }
         HorizontalDivider()
         Text(
             stringResource(R.string.node_actions),

@@ -205,6 +205,9 @@ data class NodePolicyState(
     val scheduleWindowStartedEpochMs: Long = 0L,
     val scheduleWindowEndedEpochMs: Long = 0L,
     val scheduleConnectedSinceEpochMs: Long = 0L,
+    val minBatteryPercent: Int = BatteryLimits.DefaultMinPercent,
+    val pauseOnHot: Boolean = true,
+    val autoStartOnLink: Boolean = true,
 ) {
     val automatic: Boolean
         get() = power != NodePowerPolicy.Manual
@@ -276,6 +279,9 @@ object NodePolicyRepository {
     private const val SCHEDULE_WINDOW_STARTED_KEY = "schedule_window_started_ms"
     private const val SCHEDULE_WINDOW_ENDED_KEY = "schedule_window_ended_ms"
     private const val SCHEDULE_CONNECTED_SINCE_KEY = "schedule_connected_since_ms"
+    private const val MIN_BATTERY_PERCENT_KEY = "min_battery_percent"
+    private const val PAUSE_ON_HOT_KEY = "pause_on_hot"
+    private const val AUTO_START_ON_LINK_KEY = "auto_start_on_link"
 
     private val lock = Any()
     private val mutableState = MutableStateFlow(NodePolicyState())
@@ -369,6 +375,11 @@ object NodePolicyRepository {
             scheduleWindowStartedEpochMs = preferences.getLong(SCHEDULE_WINDOW_STARTED_KEY, 0L),
             scheduleWindowEndedEpochMs = preferences.getLong(SCHEDULE_WINDOW_ENDED_KEY, 0L),
             scheduleConnectedSinceEpochMs = preferences.getLong(SCHEDULE_CONNECTED_SINCE_KEY, 0L),
+            minBatteryPercent = BatteryLimits.sanitize(
+                preferences.getInt(MIN_BATTERY_PERCENT_KEY, BatteryLimits.DefaultMinPercent),
+            ),
+            pauseOnHot = preferences.getBoolean(PAUSE_ON_HOT_KEY, true),
+            autoStartOnLink = preferences.getBoolean(AUTO_START_ON_LINK_KEY, true),
         )
         initialized = true
     }
@@ -552,6 +563,19 @@ object NodePolicyRepository {
         updateLocked(context) { it.copy(notifyUpdate = enabled) }
     }
 
+    fun setMinBatteryPercent(context: Context, percent: Int) {
+        val sanitized = BatteryLimits.sanitize(percent)
+        updateLocked(context) { it.copy(minBatteryPercent = sanitized) }
+    }
+
+    fun setPauseOnHot(context: Context, enabled: Boolean) {
+        updateLocked(context) { it.copy(pauseOnHot = enabled) }
+    }
+
+    fun setAutoStartOnLink(context: Context, enabled: Boolean) {
+        updateLocked(context) { it.copy(autoStartOnLink = enabled) }
+    }
+
     fun recordNetworkUp(context: Context) {
         val now = System.currentTimeMillis()
         synchronized(lock) {
@@ -612,6 +636,9 @@ object NodePolicyRepository {
             .putLong(SCHEDULE_WINDOW_STARTED_KEY, next.scheduleWindowStartedEpochMs)
             .putLong(SCHEDULE_WINDOW_ENDED_KEY, next.scheduleWindowEndedEpochMs)
             .putLong(SCHEDULE_CONNECTED_SINCE_KEY, next.scheduleConnectedSinceEpochMs)
+            .putInt(MIN_BATTERY_PERCENT_KEY, next.minBatteryPercent)
+            .putBoolean(PAUSE_ON_HOT_KEY, next.pauseOnHot)
+            .putBoolean(AUTO_START_ON_LINK_KEY, next.autoStartOnLink)
             .apply()
         mutableState.value = next
     }
