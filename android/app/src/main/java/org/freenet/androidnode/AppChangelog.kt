@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "The built-in browser now shows immediate loading feedback, prevents hangs when sites request browser notifications, and recovers automatically if a Freenet iframe hits ERR_BLOCKED_BY_RESPONSE on back navigation."
+        "You can now configure separate Freenet upload bandwidth profiles for On Wi-Fi and Off Wi-Fi (including Off to auto-stop off Wi-Fi, presets, custom speed, and metered Wi-Fi handling). Also fixed a gateway refresh bug on core updates when DNS is temporarily offline."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {

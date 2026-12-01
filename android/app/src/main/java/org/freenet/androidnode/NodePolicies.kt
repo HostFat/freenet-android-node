@@ -185,6 +185,9 @@ internal fun udpPortSettingsAreDirty(
 data class NodePolicyState(
     val power: NodePowerPolicy = NodePowerPolicy.Manual,
     val networkData: NetworkDataPolicy = NetworkDataPolicy.AnyValidated,
+    val wifiBandwidth: BandwidthProfile = BandwidthProfile.DefaultWifi,
+    val offWifiBandwidth: BandwidthProfile = BandwidthProfile.DefaultOffWifi,
+    val treatMeteredWifiAsOffWifi: Boolean = false,
     val suspendedByUser: Boolean = false,
     val minConnections: Int = ConnectionLimits.DefaultMin,
     val maxConnections: Int = ConnectionLimits.DefaultMax,
@@ -206,6 +209,9 @@ data class NodePolicyState(
     val automatic: Boolean
         get() = power != NodePowerPolicy.Manual
 
+    val hasNetworkOffProfile: Boolean
+        get() = !wifiBandwidth.allowsRunning || !offWifiBandwidth.allowsRunning
+
     fun powerEligible(charging: Boolean): Boolean = when (power) {
         NodePowerPolicy.Manual -> true
         NodePowerPolicy.Charging -> charging
@@ -213,16 +219,46 @@ data class NodePolicyState(
         NodePowerPolicy.Schedule -> true
     }
 
-    internal fun networkEligible(connectivity: ConnectivitySnapshot): Boolean =
-        connectivity.available &&
-            connectivity.validated &&
-            (networkData == NetworkDataPolicy.AnyValidated || !connectivity.metered)
+    internal fun activeBandwidthProfile(connectivity: ConnectivitySnapshot): BandwidthProfile =
+        if (connectivity.usesWifiProfile(treatMeteredWifiAsOffWifi)) {
+            wifiBandwidth
+        } else {
+            offWifiBandwidth
+        }
+
+    internal fun networkEligible(connectivity: ConnectivitySnapshot): Boolean {
+        if (!connectivity.available || !connectivity.validated) return false
+        if (networkData == NetworkDataPolicy.UnmeteredOnly && connectivity.metered) return false
+        return activeBandwidthProfile(connectivity).allowsRunning
+    }
+
+    internal fun networkBlockReason(connectivity: ConnectivitySnapshot): String = when {
+        !connectivity.available -> "The node is waiting because there is no network."
+        !connectivity.validated -> "The node is waiting because this network has no confirmed internet."
+        !activeBandwidthProfile(connectivity).allowsRunning -> {
+            if (connectivity.usesWifiProfile(treatMeteredWifiAsOffWifi)) {
+                "The node is waiting because On Wi-Fi is set to Off."
+            } else if (connectivity.wifi && connectivity.metered && treatMeteredWifiAsOffWifi) {
+                "The node is waiting because this Wi-Fi is metered and Off Wi-Fi is set to Off."
+            } else {
+                "The node is waiting because you are off Wi-Fi and Off Wi-Fi is set to Off."
+            }
+        }
+        networkData == NetworkDataPolicy.UnmeteredOnly && connectivity.metered ->
+            connectivity.policyBlockReason(NetworkDataPolicy.UnmeteredOnly)
+        else -> "Network mode is allowed"
+    }
 }
 
 object NodePolicyRepository {
     private const val PREFERENCES_NAME = "node_policies"
     private const val POWER_KEY = "power_policy"
     private const val NETWORK_DATA_KEY = "network_data_policy"
+    private const val WIFI_BANDWIDTH_PRESET_KEY = "wifi_bandwidth_preset"
+    private const val WIFI_BANDWIDTH_CUSTOM_KEY = "wifi_bandwidth_custom_bps"
+    private const val OFF_WIFI_BANDWIDTH_PRESET_KEY = "off_wifi_bandwidth_preset"
+    private const val OFF_WIFI_BANDWIDTH_CUSTOM_KEY = "off_wifi_bandwidth_custom_bps"
+    private const val TREAT_METERED_WIFI_AS_OFF_WIFI_KEY = "treat_metered_wifi_as_off_wifi"
     private const val SUSPENDED_KEY = "suspended_by_user"
     private const val MIN_CONNECTIONS_KEY = "min_connections"
     private const val MAX_CONNECTIONS_KEY = "max_connections"
@@ -265,13 +301,49 @@ object NodePolicyRepository {
             preferences.getInt(MIN_CONNECTIONS_KEY, ConnectionLimits.DefaultMin),
             preferences.getInt(MAX_CONNECTIONS_KEY, ConnectionLimits.DefaultMax),
         )
+        val legacyNetworkData = preferences.getString(NETWORK_DATA_KEY, null)
+            ?.let { stored -> enumValues<NetworkDataPolicy>().find { it.name == stored } }
+            ?: NetworkDataPolicy.AnyValidated
+        val hasStoredProfiles = preferences.contains(WIFI_BANDWIDTH_PRESET_KEY) ||
+            preferences.contains(OFF_WIFI_BANDWIDTH_PRESET_KEY)
+        val wifiBandwidth = if (hasStoredProfiles) {
+            val preset = preferences.getString(WIFI_BANDWIDTH_PRESET_KEY, null)
+                ?.let { stored -> enumValues<BandwidthPreset>().find { it.name == stored } }
+                ?: BandwidthProfile.DefaultWifi.preset
+            val custom = BandwidthLimits.coerce(
+                preferences.getLong(WIFI_BANDWIDTH_CUSTOM_KEY, BandwidthLimits.DefaultCustomBytesPerSec),
+            )
+            BandwidthProfile(preset, custom)
+        } else {
+            BandwidthProfile.DefaultWifi
+        }
+        val offWifiBandwidth = if (hasStoredProfiles) {
+            val preset = preferences.getString(OFF_WIFI_BANDWIDTH_PRESET_KEY, null)
+                ?.let { stored -> enumValues<BandwidthPreset>().find { it.name == stored } }
+                ?: BandwidthProfile.DefaultOffWifi.preset
+            val custom = BandwidthLimits.coerce(
+                preferences.getLong(OFF_WIFI_BANDWIDTH_CUSTOM_KEY, BandwidthLimits.DefaultCustomBytesPerSec),
+            )
+            BandwidthProfile(preset, custom)
+        } else if (legacyNetworkData == NetworkDataPolicy.UnmeteredOnly) {
+            BandwidthProfile(BandwidthPreset.Off)
+        } else {
+            BandwidthProfile.DefaultOffWifi
+        }
+        val treatMeteredWifiAsOffWifi = if (preferences.contains(TREAT_METERED_WIFI_AS_OFF_WIFI_KEY)) {
+            preferences.getBoolean(TREAT_METERED_WIFI_AS_OFF_WIFI_KEY, false)
+        } else {
+            legacyNetworkData == NetworkDataPolicy.UnmeteredOnly
+        }
+        val effectiveNetworkData = deriveLegacyNetworkData(offWifiBandwidth, treatMeteredWifiAsOffWifi)
         mutableState.value = NodePolicyState(
             power = preferences.getString(POWER_KEY, null)
                 ?.let { stored -> enumValues<NodePowerPolicy>().find { it.name == stored } }
                 ?: NodePowerPolicy.Manual,
-            networkData = preferences.getString(NETWORK_DATA_KEY, null)
-                ?.let { stored -> enumValues<NetworkDataPolicy>().find { it.name == stored } }
-                ?: NetworkDataPolicy.AnyValidated,
+            networkData = effectiveNetworkData,
+            wifiBandwidth = wifiBandwidth,
+            offWifiBandwidth = offWifiBandwidth,
+            treatMeteredWifiAsOffWifi = treatMeteredWifiAsOffWifi,
             suspendedByUser = preferences.getBoolean(SUSPENDED_KEY, false),
             minConnections = minConnections,
             maxConnections = maxConnections,
@@ -374,7 +446,65 @@ object NodePolicyRepository {
     }
 
     fun setNetworkData(context: Context, networkData: NetworkDataPolicy) {
-        updateLocked(context) { it.copy(networkData = networkData) }
+        updateLocked(context) { current ->
+            when (networkData) {
+                NetworkDataPolicy.UnmeteredOnly -> current.copy(
+                    networkData = NetworkDataPolicy.UnmeteredOnly,
+                    offWifiBandwidth = current.offWifiBandwidth.copy(preset = BandwidthPreset.Off),
+                    treatMeteredWifiAsOffWifi = true,
+                )
+                NetworkDataPolicy.AnyValidated -> current.copy(
+                    networkData = NetworkDataPolicy.AnyValidated,
+                    offWifiBandwidth = if (current.offWifiBandwidth.allowsRunning) {
+                        current.offWifiBandwidth
+                    } else {
+                        BandwidthProfile.DefaultOffWifi
+                    },
+                    treatMeteredWifiAsOffWifi = false,
+                )
+            }
+        }
+    }
+
+    fun setWifiBandwidth(context: Context, profile: BandwidthProfile) {
+        val sanitized = profile.copy(customBytesPerSec = BandwidthLimits.coerce(profile.customBytesPerSec))
+        updateLocked(context) { current ->
+            current.copy(
+                wifiBandwidth = sanitized,
+                networkData = deriveLegacyNetworkData(
+                    current.offWifiBandwidth,
+                    current.treatMeteredWifiAsOffWifi,
+                ),
+            )
+        }
+    }
+
+    fun setOffWifiBandwidth(context: Context, profile: BandwidthProfile) {
+        val sanitized = profile.copy(customBytesPerSec = BandwidthLimits.coerce(profile.customBytesPerSec))
+        updateLocked(context) { current ->
+            current.copy(
+                offWifiBandwidth = sanitized,
+                networkData = deriveLegacyNetworkData(sanitized, current.treatMeteredWifiAsOffWifi),
+            )
+        }
+    }
+
+    fun setTreatMeteredWifiAsOffWifi(context: Context, enabled: Boolean) {
+        updateLocked(context) { current ->
+            current.copy(
+                treatMeteredWifiAsOffWifi = enabled,
+                networkData = deriveLegacyNetworkData(current.offWifiBandwidth, enabled),
+            )
+        }
+    }
+
+    private fun deriveLegacyNetworkData(
+        offWifiBandwidth: BandwidthProfile,
+        treatMeteredWifiAsOffWifi: Boolean,
+    ): NetworkDataPolicy = if (!offWifiBandwidth.allowsRunning && treatMeteredWifiAsOffWifi) {
+        NetworkDataPolicy.UnmeteredOnly
+    } else {
+        NetworkDataPolicy.AnyValidated
     }
 
     fun setMinConnections(context: Context, minConnections: Int) {
@@ -460,6 +590,11 @@ object NodePolicyRepository {
             .edit()
             .putString(POWER_KEY, next.power.name)
             .putString(NETWORK_DATA_KEY, next.networkData.name)
+            .putString(WIFI_BANDWIDTH_PRESET_KEY, next.wifiBandwidth.preset.name)
+            .putLong(WIFI_BANDWIDTH_CUSTOM_KEY, next.wifiBandwidth.customBytesPerSec)
+            .putString(OFF_WIFI_BANDWIDTH_PRESET_KEY, next.offWifiBandwidth.preset.name)
+            .putLong(OFF_WIFI_BANDWIDTH_CUSTOM_KEY, next.offWifiBandwidth.customBytesPerSec)
+            .putBoolean(TREAT_METERED_WIFI_AS_OFF_WIFI_KEY, next.treatMeteredWifiAsOffWifi)
             .putBoolean(SUSPENDED_KEY, next.suspendedByUser)
             .putInt(MIN_CONNECTIONS_KEY, next.minConnections)
             .putInt(MAX_CONNECTIONS_KEY, next.maxConnections)

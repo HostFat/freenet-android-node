@@ -19,6 +19,7 @@ internal object ConfigToml {
     const val MIN_KEY = "min-number-of-connections"
     const val MAX_KEY = "max-number-of-connections"
     const val NETWORK_PORT_KEY = "network-port"
+    const val BANDWIDTH_LIMIT_KEY = "total_bandwidth_limit"
     const val FILE_PROVIDER_SUFFIX = ".fileprovider"
 
     fun file(context: Context): File =
@@ -166,7 +167,10 @@ internal object ConfigToml {
         return if (square == 0 && curly == 0) null else "unbalanced brackets"
     }
 
-    fun upsertInt(text: String, key: String, value: Int): String {
+    fun upsertInt(text: String, key: String, value: Int): String =
+        upsertLong(text, key, value.toLong())
+
+    fun upsertLong(text: String, key: String, value: Long): String {
         val line = "$key = $value"
         val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*.*$")
         return if (regex.containsMatchIn(text)) {
@@ -183,9 +187,30 @@ internal object ConfigToml {
         return regex.find(text)?.groupValues?.get(1)?.toIntOrNull()
     }
 
+    fun parseLong(text: String, key: String): Long? {
+        val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*(\\d+)")
+        return regex.find(text)?.groupValues?.get(1)?.toLongOrNull()
+    }
+
     fun removeKey(text: String, key: String): String {
         val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*.*\\n?")
         return regex.replace(text, "")
+    }
+
+    fun applyBandwidthLimit(text: String, capBytesPerSec: Long?): String =
+        if (capBytesPerSec == null || capBytesPerSec <= 0L) {
+            removeKey(text, BANDWIDTH_LIMIT_KEY)
+        } else {
+            upsertLong(text, BANDWIDTH_LIMIT_KEY, BandwidthLimits.coerce(capBytesPerSec))
+        }
+
+    fun syncBandwidthLimitToFile(context: Context, capBytesPerSec: Long?) {
+        val current = read(context)
+        if (!isComplete(current)) return
+        val updated = applyBandwidthLimit(current, capBytesPerSec)
+        if (updated != current) {
+            write(context, updated)
+        }
     }
 
     fun applyNetworkPort(text: String, mode: UdpPortMode, port: Int): String =

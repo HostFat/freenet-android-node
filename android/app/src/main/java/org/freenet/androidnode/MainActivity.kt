@@ -435,7 +435,9 @@ private fun NodeScreen(nodeViewModel: NodeViewModel) {
                                 }
                             }
                         },
-                        onNetworkDataPolicy = nodeViewModel::setNetworkDataPolicy,
+                        onWifiBandwidth = nodeViewModel::setWifiBandwidth,
+                        onOffWifiBandwidth = nodeViewModel::setOffWifiBandwidth,
+                        onTreatMeteredWifiAsOffWifi = nodeViewModel::setTreatMeteredWifiAsOffWifi,
                         onScheduleEveryHours = nodeViewModel::setScheduleEveryHours,
                         onScheduleOnMinutes = nodeViewModel::setScheduleOnMinutes,
                         scheduleWaiting = scheduleConnectNowVisible(scheduleNowMs, policyState),

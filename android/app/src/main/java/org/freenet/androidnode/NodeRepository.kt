@@ -173,19 +173,25 @@ object NodeRepository {
     fun setNetworkDataPolicy(context: Context, policy: NetworkDataPolicy) {
         val appContext = context.applicationContext
         NodePolicyRepository.setNetworkData(appContext, policy)
-        if (mutableState.value.serviceActive) {
-            startNodeService(
-                appContext,
-                NodeService.reconcilePolicyIntent(appContext),
-                foreground = false,
-            )
-        } else if (NodePolicyRepository.state.value.automatic) {
-            startNodeService(
-                appContext,
-                NodeService.reconcilePolicyIntent(appContext),
-                foreground = true,
-            )
-        }
+        reconcileAutomatic(appContext)
+    }
+
+    fun setWifiBandwidth(context: Context, profile: BandwidthProfile) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setWifiBandwidth(appContext, profile)
+        reconcileAutomatic(appContext)
+    }
+
+    fun setOffWifiBandwidth(context: Context, profile: BandwidthProfile) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setOffWifiBandwidth(appContext, profile)
+        reconcileAutomatic(appContext)
+    }
+
+    fun setTreatMeteredWifiAsOffWifi(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setTreatMeteredWifiAsOffWifi(appContext, enabled)
+        reconcileAutomatic(appContext)
     }
 
     fun setMinConnections(context: Context, minConnections: Int) {
@@ -501,6 +507,7 @@ internal fun androidNodeConfigJson(
     maxConnections: Int = ConnectionLimits.DefaultMax,
     udpPortMode: UdpPortMode = UdpPortMode.Random,
     udpPort: Int = UdpPorts.Default,
+    uploadCapBytesPerSec: Long? = null,
 ): String {
     val persistentRoot = File(context.filesDir, "freenet")
     val config = JSONObject()
@@ -525,6 +532,9 @@ internal fun androidNodeConfigJson(
         .put("maxConnections", maxConnections)
         .put("udpPortMode", udpPortMode.name.lowercase())
         .put("udpPort", udpPort)
+    if (uploadCapBytesPerSec != null && uploadCapBytesPerSec > 0L) {
+        config.put("uploadCapBytesPerSec", BandwidthLimits.coerce(uploadCapBytesPerSec))
+    }
     if (connectivity != null) {
         config.put(
             "network",

@@ -104,23 +104,20 @@ internal object PrebuiltNodeProcess {
         ).forEach { it.mkdirs() }
         val minConnections = config.optInt("minConnections", ConnectionLimits.DefaultMin)
         val maxConnections = config.optInt("maxConnections", ConnectionLimits.DefaultMax)
+        val uploadCapBytesPerSec = config.optLong("uploadCapBytesPerSec", 0L).takeIf { it > 0L }
         val configFile = File(configDir, "config.toml")
         val runtimePrefs = context.getSharedPreferences(
             NodeBackup.PREFS,
             Context.MODE_PRIVATE,
         )
         val previousCore = runtimePrefs.getString(NodeBackup.CORE_VERSION_KEY, "").orEmpty()
-        if (previousCore != BuildConfig.CORE_VERSION) {
+        val coreChanged = previousCore != BuildConfig.CORE_VERSION
+        if (coreChanged) {
             appendInfoLog(
                 "core changed from '$previousCore' to '${BuildConfig.CORE_VERSION}'; " +
-                    "regenerating config and gateways",
+                    "regenerating config and refreshing gateways (preserving saved copy until fetched)",
             )
             configFile.delete()
-            File(configDir, "gateways.toml").delete()
-            File(configDir, "keys").deleteRecursively()
-            runtimePrefs.edit()
-                .putString(NodeBackup.CORE_VERSION_KEY, BuildConfig.CORE_VERSION)
-                .apply()
         }
         if (!configFile.isFile || !configFile.readText().contains("log_level")) {
             configFile.writeText(
@@ -138,13 +135,21 @@ internal object PrebuiltNodeProcess {
                     networkPort = if (customPort) coercedCustomPort else null,
                     minConnections = minConnections,
                     maxConnections = maxConnections,
+                    uploadCapBytesPerSec = uploadCapBytesPerSec,
                 ),
             )
             appendInfoLog("config.toml written (${configFile.length()} bytes)")
         } else {
-            ensureNetworkConfigFields(configFile, secretsDir, minConnections, maxConnections)
+            ensureNetworkConfigFields(
+                configFile,
+                secretsDir,
+                minConnections,
+                maxConnections,
+                uploadCapBytesPerSec,
+            )
             appendInfoLog(
-                "connection limits set min=$minConnections max=$maxConnections",
+                "connection limits set min=$minConnections max=$maxConnections " +
+                    "uploadCap=${uploadCapBytesPerSec ?: "unlimited"}",
             )
         }
         applyNetworkPortMode(configFile, udpPortMode, coercedCustomPort)
@@ -161,7 +166,9 @@ internal object PrebuiltNodeProcess {
         appendInfoLog("checking gateway files")
         val downloader = Thread({
             runCatching {
-                gatewaysReady.set(ensureGateways(configDir, context.filesDir))
+                gatewaysReady.set(
+                    ensureGateways(configDir, context.filesDir, refreshKeys = coreChanged),
+                )
             }.onFailure {
                 appendInfoLog("gateway download failed: ${it.message}")
             }
@@ -179,6 +186,11 @@ internal object PrebuiltNodeProcess {
             return Result.failure(
                 IllegalStateException("Gateway file is not ready; check the network and retry"),
             )
+        }
+        if (coreChanged) {
+            runtimePrefs.edit()
+                .putString(NodeBackup.CORE_VERSION_KEY, BuildConfig.CORE_VERSION)
+                .apply()
         }
         Log.i(
             TAG,
@@ -385,7 +397,11 @@ internal object PrebuiltNodeProcess {
         logWriter = null
     }
 
-    private fun ensureGateways(configDir: File, workingDir: File): Boolean {
+    private fun ensureGateways(
+        configDir: File,
+        workingDir: File,
+        refreshKeys: Boolean = false,
+    ): Boolean {
         configDir.mkdirs()
         val gatewaysFile = File(configDir, "gateways.toml")
         appendInfoLog(
@@ -402,6 +418,7 @@ internal object PrebuiltNodeProcess {
         val fetchedIndex = runCatching { httpGet(GATEWAYS_INDEX, 5_000) }
             .onFailure { appendInfoLog("gateway index download failed: ${it.message}") }
             .getOrDefault("")
+        val fetchedValid = fetchedIndex.isNotBlank() && GATEWAY_KEY.containsMatchIn(fetchedIndex)
         val rawIndex = listOf(fetchedIndex, savedIndex)
             .firstOrNull { it.isNotBlank() && GATEWAY_KEY.containsMatchIn(it) }
         require(rawIndex != null) { "gateway index is unavailable and no saved copy exists" }
@@ -420,11 +437,22 @@ internal object PrebuiltNodeProcess {
         var copied = 0
         for (path in keyPaths) {
             val present = roots.map { File(it, path) }
-            if (present.all { it.isFile && it.length() > 0L }) {
+            val allPresent = present.all { it.isFile && it.length() > 0L }
+            if (allPresent && !(refreshKeys && fetchedValid)) {
                 continue
             }
             val local = present.firstOrNull { it.isFile && it.length() > 0L }
-            val pem = if (local != null) {
+            val pem = if (refreshKeys && fetchedValid) {
+                runCatching {
+                    val fresh = httpGet("https://freenet.org/$path", 5_000)
+                    require(fresh.isNotBlank()) { "empty key $path" }
+                    downloaded += 1
+                    fresh
+                }.getOrElse { error ->
+                    appendInfoLog("gateway key refresh failed for $path: ${error.message}")
+                    local?.readText() ?: throw error
+                }
+            } else if (local != null) {
                 local.readText()
             } else {
                 downloaded += 1
@@ -438,7 +466,7 @@ internal object PrebuiltNodeProcess {
                 target.parentFile?.mkdirs()
                 target.writeText(pem)
             }
-            if (local != null) {
+            if (local != null && !(refreshKeys && fetchedValid)) {
                 copied += 1
                 appendInfoLog("gateway key $path copied to both roots")
             } else {
@@ -470,6 +498,7 @@ internal object PrebuiltNodeProcess {
         networkPort: Int?,
         minConnections: Int,
         maxConnections: Int,
+        uploadCapBytesPerSec: Long?,
     ): String = buildString {
         appendLine("mode = \"network\"")
         appendLine("network-address = \"0.0.0.0\"")
@@ -478,6 +507,9 @@ internal object PrebuiltNodeProcess {
         }
         appendLine("min-number-of-connections = $minConnections")
         appendLine("max-number-of-connections = $maxConnections")
+        if (uploadCapBytesPerSec != null && uploadCapBytesPerSec > 0L) {
+            appendLine("${ConfigToml.BANDWIDTH_LIMIT_KEY} = ${BandwidthLimits.coerce(uploadCapBytesPerSec)}")
+        }
         appendLine("skip_load_from_network = true")
         appendLine("ws-api-address = \"127.0.0.1\"")
         appendLine("ws-api-port = $websocketPort")
@@ -586,10 +618,12 @@ internal object PrebuiltNodeProcess {
         secretsDir: File,
         min: Int,
         max: Int,
+        uploadCapBytesPerSec: Long?,
     ) {
         var text = configFile.readText()
         text = ConfigToml.upsertInt(text, ConfigToml.MIN_KEY, min)
         text = ConfigToml.upsertInt(text, ConfigToml.MAX_KEY, max)
+        text = ConfigToml.applyBandwidthLimit(text, uploadCapBytesPerSec)
         text = Regex("""(?m)^[ \t]*mode[ \t]*=[ \t]*"local"[ \t]*$""")
             .replace(text, "mode = \"network\"")
         text = Regex("""(?m)^[ \t]*network-address[ \t]*=[ \t]*"127\.0\.0\.1"[ \t]*$""")

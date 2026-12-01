@@ -55,6 +55,10 @@ class NodeService : Service() {
     private var scheduleJob: Job? = null
     @Volatile
     private var notifiedConnectedThisRun = false
+    @Volatile
+    private var lastAppliedUploadCap: Long? = null
+    @Volatile
+    private var hasAppliedUploadCap = false
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -216,6 +220,8 @@ class NodeService : Service() {
         watchdogJob?.cancel()
         scheduleJob?.cancel()
         appInitiatedStop = true
+        hasAppliedUploadCap = false
+        lastAppliedUploadCap = null
         statusJob?.cancel()
         if (!shutdownCompleted) {
             // The backend stop call blocks. Keep it off the main thread so a
@@ -351,7 +357,7 @@ class NodeService : Service() {
             }
 
             if (!policy.networkEligible(connectivity)) {
-                val reason = connectivity.policyBlockReason(policy.networkData)
+                val reason = policy.networkBlockReason(connectivity)
                 if (policy.automatic) {
                     if (active) {
                         shutDownNode(startId, keepController = true, waitingDetail = reason)
@@ -371,7 +377,10 @@ class NodeService : Service() {
                 return
             }
 
-            if (active) return
+            if (active) {
+                syncLiveBandwidthIfNeeded(policy, connectivity)
+                return
+            }
             if (policy.power == NodePowerPolicy.Manual && !explicitStart && !policy.startOnBoot) {
                 shutdownCompleted = true
                 finishService(startId)
@@ -413,14 +422,37 @@ class NodeService : Service() {
         }
     }
 
+    private suspend fun syncLiveBandwidthIfNeeded(
+        policy: NodePolicyState,
+        connectivity: ConnectivitySnapshot,
+    ) {
+        val desiredCap = policy.activeBandwidthProfile(connectivity).uploadCapBytesPerSec
+        if (hasAppliedUploadCap && desiredCap == lastAppliedUploadCap) return
+        val result = withContext(Dispatchers.IO) {
+            ConfigToml.syncBandwidthLimitToFile(this@NodeService, desiredCap)
+            BandwidthApi.applyLiveUploadCap(desiredCap)
+        }
+        if (result.isSuccess) {
+            lastAppliedUploadCap = desiredCap
+            hasAppliedUploadCap = true
+            ServiceEventLog.record("live upload cap applied: ${desiredCap ?: "unlimited"}")
+        } else {
+            hasAppliedUploadCap = false
+            ServiceEventLog.record(
+                "live upload cap deferred (${desiredCap ?: "unlimited"}): " +
+                    "${result.exceptionOrNull()?.message ?: "unknown"}",
+            )
+        }
+    }
+
     private suspend fun startNode(
         startId: Int,
         policy: NodePolicyState = NodePolicyState(),
     ) {
         shutdownCompleted = false
         val connectivity = connectivityMonitor.currentSnapshot()
-        if (!connectivity.isAllowed(policy.networkData)) {
-            val detail = connectivity.policyBlockReason(policy.networkData)
+        if (!policy.networkEligible(connectivity)) {
+            val detail = policy.networkBlockReason(connectivity)
             if (policy.automatic) {
                 publishControllerState(detail)
             } else {
@@ -431,6 +463,10 @@ class NodeService : Service() {
             }
             return
         }
+        val activeProfile = policy.activeBandwidthProfile(connectivity)
+        val uploadCap = activeProfile.uploadCapBytesPerSec
+        lastAppliedUploadCap = uploadCap
+        hasAppliedUploadCap = true
         val startedAt = SystemClock.elapsedRealtime()
         startedAtElapsedRealtimeMs = startedAt
         NodeRepository.publishStarting(startedAt, NodeMode.Network)
@@ -454,6 +490,7 @@ class NodeService : Service() {
                 policy.maxConnections,
                 policy.udpPortMode,
                 policy.udpPort,
+                uploadCapBytesPerSec = uploadCap,
             )
             NodeBackend.appendInfoLog("NodeService starting network node")
             val result = NodeBackend.startNetwork(this@NodeService, configJson)
@@ -635,6 +672,13 @@ class NodeService : Service() {
                     crashRestartAttempt = 0
                     natTick += 1
                     val now = SystemClock.elapsedRealtime()
+                    if (natTick == 1 || !hasAppliedUploadCap) {
+                        val currentPolicy = NodePolicyRepository.state.value
+                        val currentConn = connectivityMonitor.currentSnapshot()
+                        if (currentPolicy.networkEligible(currentConn)) {
+                            syncLiveBandwidthIfNeeded(currentPolicy, currentConn)
+                        }
+                    }
                     if (BuildConfig.PREBUILT_NODE) {
                         if (now - lastDashboardPoll >= DASHBOARD_POLL_INTERVAL_MS || natTick == 1) {
                             lastDashboardPoll = now
@@ -719,6 +763,8 @@ class NodeService : Service() {
         waitingDetail: String? = null,
     ) {
         appInitiatedStop = true
+        hasAppliedUploadCap = false
+        lastAppliedUploadCap = null
         getSharedPreferences(NodeBackup.PREFS, MODE_PRIVATE).edit()
             .putBoolean("was_active", false)
             .apply()

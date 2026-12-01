@@ -176,6 +176,18 @@ class NodeViewModel(application: Application) : AndroidViewModel(application) {
         NodeRepository.setNetworkDataPolicy(getApplication(), policy)
     }
 
+    fun setWifiBandwidth(profile: BandwidthProfile) {
+        NodeRepository.setWifiBandwidth(getApplication(), profile)
+    }
+
+    fun setOffWifiBandwidth(profile: BandwidthProfile) {
+        NodeRepository.setOffWifiBandwidth(getApplication(), profile)
+    }
+
+    fun setTreatMeteredWifiAsOffWifi(enabled: Boolean) {
+        NodeRepository.setTreatMeteredWifiAsOffWifi(getApplication(), enabled)
+    }
+
     fun setScheduleEveryHours(hours: Int) {
         NodeRepository.setScheduleEveryHours(getApplication(), hours)
     }

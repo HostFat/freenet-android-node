@@ -2,6 +2,7 @@ package org.freenet.androidnode
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -13,9 +14,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -400,7 +404,9 @@ internal fun <T> CompactChoiceRow(
 internal fun PolicyControls(
     policies: NodePolicyState,
     onPowerPolicy: (NodePowerPolicy) -> Unit,
-    onNetworkDataPolicy: (NetworkDataPolicy) -> Unit,
+    onWifiBandwidth: (BandwidthProfile) -> Unit,
+    onOffWifiBandwidth: (BandwidthProfile) -> Unit,
+    onTreatMeteredWifiAsOffWifi: (Boolean) -> Unit,
     onScheduleEveryHours: (Int) -> Unit,
     onScheduleOnMinutes: (Int) -> Unit,
     scheduleWaiting: Boolean,
@@ -408,6 +414,8 @@ internal fun PolicyControls(
     startOnBoot: Boolean,
     onStartOnBoot: (Boolean) -> Unit,
 ) {
+    var editingCustomTarget by remember { mutableStateOf<String?>(null) }
+
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(stringResource(R.string.node_runs_when), style = MaterialTheme.typography.titleMedium)
         PowerChoiceRow(
@@ -470,18 +478,189 @@ internal fun PolicyControls(
             style = MaterialTheme.typography.bodySmall,
         )
         HorizontalDivider()
-        Text(stringResource(R.string.network_data), style = MaterialTheme.typography.titleMedium)
-        CompactChoiceRow(
-            options = NetworkDataPolicy.entries,
-            selected = policies.networkData,
-            label = { it.shortLabel },
-            onSelect = onNetworkDataPolicy,
+        Text(stringResource(R.string.network_bandwidth), style = MaterialTheme.typography.titleMedium)
+        BandwidthProfileSelector(
+            label = stringResource(R.string.bandwidth_on_wifi),
+            profile = policies.wifiBandwidth,
+            onSelect = { preset ->
+                if (preset == BandwidthPreset.Custom) {
+                    editingCustomTarget = "wifi"
+                } else {
+                    onWifiBandwidth(policies.wifiBandwidth.copy(preset = preset))
+                }
+            },
+        )
+        BandwidthProfileSelector(
+            label = stringResource(R.string.bandwidth_off_wifi),
+            profile = policies.offWifiBandwidth,
+            onSelect = { preset ->
+                if (preset == BandwidthPreset.Custom) {
+                    editingCustomTarget = "off_wifi"
+                } else {
+                    onOffWifiBandwidth(policies.offWifiBandwidth.copy(preset = preset))
+                }
+            },
+        )
+        SettingsCheckbox(
+            checked = policies.treatMeteredWifiAsOffWifi,
+            label = stringResource(R.string.treat_metered_wifi_as_off_wifi),
+            onCheckedChange = onTreatMeteredWifiAsOffWifi,
         )
         Text(
-            stringResource(R.string.network_data_hint),
+            stringResource(R.string.network_bandwidth_hint),
             style = MaterialTheme.typography.bodySmall,
         )
+        if (policies.hasNetworkOffProfile && policies.power == NodePowerPolicy.Manual) {
+            Text(
+                stringResource(R.string.wifi_auto_requires_automatic_hint),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+            OutlinedButton(
+                onClick = { onPowerPolicy(NodePowerPolicy.Always) },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(stringResource(R.string.switch_to_always))
+            }
+        }
     }
+
+    editingCustomTarget?.let { target ->
+        val currentProfile = if (target == "wifi") {
+            policies.wifiBandwidth
+        } else {
+            policies.offWifiBandwidth
+        }
+        val title = if (target == "wifi") {
+            stringResource(R.string.bandwidth_custom_wifi_title)
+        } else {
+            stringResource(R.string.bandwidth_custom_off_wifi_title)
+        }
+        CustomBandwidthDialog(
+            title = title,
+            initialBytesPerSec = currentProfile.customBytesPerSec,
+            onConfirm = { bytesPerSec ->
+                val updated = BandwidthProfile(BandwidthPreset.Custom, bytesPerSec)
+                if (target == "wifi") {
+                    onWifiBandwidth(updated)
+                } else {
+                    onOffWifiBandwidth(updated)
+                }
+                editingCustomTarget = null
+            },
+            onDismiss = { editingCustomTarget = null },
+        )
+    }
+}
+
+@Composable
+private fun BandwidthProfileSelector(
+    label: String,
+    profile: BandwidthProfile,
+    onSelect: (BandwidthPreset) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    Box(modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { expanded = true },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    "$label: ${profile.summaryLabel()}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Text("▾", modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+        ) {
+            for (preset in BandwidthPreset.entries) {
+                val entryLabel = if (preset == BandwidthPreset.Custom &&
+                    profile.preset == BandwidthPreset.Custom
+                ) {
+                    "Custom (${BandwidthLimits.formatSpeed(profile.customBytesPerSec)})"
+                } else {
+                    "${preset.displayName} — ${preset.subtitle}"
+                }
+                DropdownMenuItem(
+                    text = { Text(entryLabel) },
+                    onClick = {
+                        expanded = false
+                        onSelect(preset)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CustomBandwidthDialog(
+    title: String,
+    initialBytesPerSec: Long,
+    onConfirm: (Long) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val (initialText, initialUnit) = remember(initialBytesPerSec) {
+        BandwidthLimits.initialEditorValue(initialBytesPerSec)
+    }
+    var rawNumber by remember(initialBytesPerSec) { mutableStateOf(initialText) }
+    var unit by remember(initialBytesPerSec) { mutableStateOf(initialUnit) }
+    val parsedBytes = BandwidthLimits.parseCustomSpeed(rawNumber, unit)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = rawNumber,
+                    onValueChange = { incoming ->
+                        rawNumber = incoming.filter { it.isDigit() || it == '.' || it == ',' }
+                    },
+                    label = { Text(stringResource(R.string.bandwidth_custom_speed_label)) },
+                    supportingText = {
+                        Text(stringResource(R.string.bandwidth_custom_range_hint))
+                    },
+                    singleLine = true,
+                    isError = rawNumber.isNotBlank() && parsedBytes == null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Decimal,
+                        imeAction = ImeAction.Done,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                CompactChoiceRow(
+                    options = SpeedUnit.entries,
+                    selected = unit,
+                    label = { it.label },
+                    onSelect = { unit = it },
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = parsedBytes != null,
+                onClick = { parsedBytes?.let(onConfirm) },
+            ) {
+                Text(stringResource(R.string.config_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.config_close))
+            }
+        },
+    )
 }
 
 @Composable

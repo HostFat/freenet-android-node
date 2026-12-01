@@ -100,7 +100,8 @@ internal fun isExpectedStartFailure(detail: String): Boolean {
     return "port 7509 is already in use" in text ||
         "another freenet process" in text ||
         "cannot initialize node without gateways" in text ||
-        ("gateways.toml" in text && "not ready" in text)
+        (("gateways.toml" in text || "gateway file" in text) && "not ready" in text) ||
+        "gateway index is unavailable" in text
 }
 
 internal fun shouldOfferCrashReport(
