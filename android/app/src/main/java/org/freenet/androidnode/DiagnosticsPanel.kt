@@ -137,6 +137,7 @@ internal fun RecentLogsPanel(
 @Composable
 internal fun DiagnosticsPanel(
     modifier: Modifier = Modifier,
+    showHeader: Boolean = true,
     onClose: () -> Unit,
     onShowLogs: () -> Unit,
     onIdentityRestored: () -> Unit,
@@ -229,20 +230,22 @@ internal fun DiagnosticsPanel(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            OutlinedButton(onClick = onClose) {
-                Text("← " + stringResource(R.string.drawer_back))
+        if (showHeader) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                OutlinedButton(onClick = onClose) {
+                    Text("← " + stringResource(R.string.drawer_back))
+                }
+                Text(
+                    stringResource(R.string.for_nerds_title),
+                    style = MaterialTheme.typography.titleLarge,
+                )
             }
-            Text(
-                stringResource(R.string.for_nerds_title),
-                style = MaterialTheme.typography.titleLarge,
-            )
+            HorizontalDivider()
         }
-        HorizontalDivider()
         Text(
             stringResource(R.string.config_toml_heading),
             style = MaterialTheme.typography.bodySmall,

@@ -432,15 +432,13 @@ private fun NodeScreen(
                         .fillMaxHeight()
                         .windowInsetsPadding(
                             WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal),
-                        )
-                        .verticalScroll(drawerScroll)
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ),
                 ) {
-                    when (drawerSection) {
-                        DrawerSection.Settings -> {
+                    if (drawerSection != DrawerSection.Main) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
@@ -448,11 +446,28 @@ private fun NodeScreen(
                                 Text("← " + stringResource(R.string.drawer_back))
                             }
                             Text(
-                                stringResource(R.string.settings_title),
+                                stringResource(
+                                    if (drawerSection == DrawerSection.Settings) {
+                                        R.string.settings_title
+                                    } else {
+                                        R.string.for_nerds_title
+                                    },
+                                ),
                                 style = MaterialTheme.typography.titleLarge,
                             )
                         }
                         HorizontalDivider()
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .verticalScroll(drawerScroll)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                    when (drawerSection) {
+                        DrawerSection.Settings -> {
                         PowerPolicySection(
                             policies = policyState,
                             onPowerPolicy = { policy ->
@@ -612,6 +627,7 @@ private fun NodeScreen(
                         }
                         DrawerSection.Nerds -> {
                             DiagnosticsPanel(
+                                showHeader = false,
                                 onClose = { drawerSection = DrawerSection.Main },
                                 onShowLogs = {
                                     scope.launch {
@@ -821,6 +837,7 @@ private fun NodeScreen(
                             style = MaterialTheme.typography.labelSmall,
                         )
                         }
+                    }
                     }
                 }
             }
