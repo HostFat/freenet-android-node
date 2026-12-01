@@ -26,6 +26,10 @@ internal object PrebuiltNodeProcess {
     private const val MAX_TAIL_BYTES = 64 * 1024
     private const val MAX_HTTP_CHARS = 1024 * 1024
     private const val GATEWAYS_INDEX = "https://freenet.org/keys/gateways.toml"
+    private const val TELEMETRY_HOST = "telemetry.freenet.org"
+    private const val TELEMETRY_PORT = "4318"
+    private const val TELEMETRY_MIGRATED_KEY = "prebuilt_telemetry_default_enabled_v1"
+    private const val TELEMETRY_RESOLVED_ENDPOINT_KEY = "prebuilt_telemetry_resolved_endpoint"
     private val GATEWAY_KEY = Regex("""public[_-]key\s*=\s*"[^"]+"""")
 
     private val lock = Any()
@@ -111,6 +115,7 @@ internal object PrebuiltNodeProcess {
             Context.MODE_PRIVATE,
         )
         val previousCore = runtimePrefs.getString(NodeBackup.CORE_VERSION_KEY, "").orEmpty()
+        val previousTelemetryEndpoint = runtimePrefs.getString(TELEMETRY_RESOLVED_ENDPOINT_KEY, null)
         val coreChanged = previousCore != BuildConfig.CORE_VERSION
         if (coreChanged) {
             appendInfoLog(
@@ -136,6 +141,7 @@ internal object PrebuiltNodeProcess {
                     minConnections = minConnections,
                     maxConnections = maxConnections,
                     uploadCapBytesPerSec = uploadCapBytesPerSec,
+                    telemetryEndpoint = previousTelemetryEndpoint,
                 ),
             )
             appendInfoLog("config.toml written (${configFile.length()} bytes)")
@@ -161,8 +167,10 @@ internal object PrebuiltNodeProcess {
         }
 
         // The musl binary cannot use Android's DNS resolver, so download the
-        // gateway index with the app's TLS stack and resolve hostnames here.
+        // gateway index with the app's TLS stack and resolve hostnames (both
+        // gateways and the telemetry collector) here.
         val gatewaysReady = java.util.concurrent.atomic.AtomicBoolean(false)
+        val resolvedTelemetryRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
         appendInfoLog("checking gateway files")
         val downloader = Thread({
             runCatching {
@@ -171,6 +179,11 @@ internal object PrebuiltNodeProcess {
                 )
             }.onFailure {
                 appendInfoLog("gateway download failed: ${it.message}")
+            }
+            runCatching {
+                resolvedTelemetryRef.set(resolveTelemetryEndpoint())
+            }.onFailure {
+                appendInfoLog("telemetry endpoint DNS lookup failed: ${it.message}")
             }
         }, "gateways-download").apply {
             isDaemon = true
@@ -187,11 +200,25 @@ internal object PrebuiltNodeProcess {
                 IllegalStateException("Gateway file is not ready; check the network and retry"),
             )
         }
-        if (coreChanged) {
-            runtimePrefs.edit()
-                .putString(NodeBackup.CORE_VERSION_KEY, BuildConfig.CORE_VERSION)
-                .apply()
-        }
+        val resolvedTelemetry = resolvedTelemetryRef.get()
+        val telemetryAlreadyMigrated = runtimePrefs.getBoolean(TELEMETRY_MIGRATED_KEY, false)
+        applyTelemetryConfig(
+            configFile = configFile,
+            alreadyMigrated = telemetryAlreadyMigrated,
+            resolvedEndpoint = resolvedTelemetry,
+            previousResolvedEndpoint = previousTelemetryEndpoint,
+        )
+        runtimePrefs.edit().apply {
+            if (coreChanged) {
+                putString(NodeBackup.CORE_VERSION_KEY, BuildConfig.CORE_VERSION)
+            }
+            if (!telemetryAlreadyMigrated) {
+                putBoolean(TELEMETRY_MIGRATED_KEY, true)
+            }
+            if (resolvedTelemetry != null) {
+                putString(TELEMETRY_RESOLVED_ENDPOINT_KEY, resolvedTelemetry)
+            }
+        }.apply()
         Log.i(
             TAG,
             "config dir=${configDir.absolutePath} exists=${configDir.isDirectory} " +
@@ -499,6 +526,7 @@ internal object PrebuiltNodeProcess {
         minConnections: Int,
         maxConnections: Int,
         uploadCapBytesPerSec: Long?,
+        telemetryEndpoint: String? = null,
     ): String = buildString {
         appendLine("mode = \"network\"")
         appendLine("network-address = \"0.0.0.0\"")
@@ -516,7 +544,10 @@ internal object PrebuiltNodeProcess {
         appendLine("log_level = \"info\"")
         appendLine("is_gateway = false")
         appendLine("enable-event-log = false")
-        appendLine("telemetry-enabled = false")
+        appendLine("telemetry-enabled = true")
+        if (!telemetryEndpoint.isNullOrBlank()) {
+            appendLine("telemetry-endpoint = \"$telemetryEndpoint\"")
+        }
         appendLine("max_blocking_threads = 4")
         appendLine("config_dir = \"${configDir.absolutePath}\"")
         appendLine("data_dir = \"${dataDir.absolutePath}\"")
@@ -580,6 +611,39 @@ internal object PrebuiltNodeProcess {
 
     internal fun formatResolvedHostPort(ip: String, port: String): String =
         if (ip.contains(':')) "[$ip]:$port" else "$ip:$port"
+
+    private fun resolveTelemetryEndpoint(): String? {
+        val ip = runCatching {
+            val addresses = InetAddress.getAllByName(TELEMETRY_HOST)
+            val preferred = addresses.firstOrNull { it is Inet4Address } ?: addresses.firstOrNull()
+            preferred?.hostAddress
+        }.getOrNull() ?: return null
+        val endpoint = "http://${formatResolvedHostPort(ip, TELEMETRY_PORT)}"
+        appendInfoLog("resolved $TELEMETRY_HOST -> $endpoint")
+        return endpoint
+    }
+
+    private fun applyTelemetryConfig(
+        configFile: File,
+        alreadyMigrated: Boolean,
+        resolvedEndpoint: String?,
+        previousResolvedEndpoint: String?,
+    ) {
+        if (!configFile.isFile) return
+        val current = configFile.readText()
+        var updated = ConfigToml.migrateDefaultTelemetryEnabled(current, alreadyMigrated)
+        updated = ConfigToml.applyTelemetryEndpoint(
+            updated,
+            resolvedEndpoint = resolvedEndpoint,
+            previousResolvedEndpoint = previousResolvedEndpoint,
+        )
+        if (updated != current) {
+            configFile.writeText(updated)
+            val enabled = ConfigToml.parseBoolean(updated, ConfigToml.TELEMETRY_ENABLED_KEY)
+            val endpoint = ConfigToml.parseString(updated, ConfigToml.TELEMETRY_ENDPOINT_KEY)
+            appendInfoLog("telemetry config synced enabled=$enabled endpoint=${endpoint ?: "default"}")
+        }
+    }
 
     private fun resolveGatewayHosts(toml: String): String =
         Regex("""hostname\s*=\s*"([^":]+):(\d+)"""").replace(toml) { match ->

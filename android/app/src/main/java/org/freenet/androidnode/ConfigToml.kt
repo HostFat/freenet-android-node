@@ -20,6 +20,10 @@ internal object ConfigToml {
     const val MAX_KEY = "max-number-of-connections"
     const val NETWORK_PORT_KEY = "network-port"
     const val BANDWIDTH_LIMIT_KEY = "total_bandwidth_limit"
+    const val TELEMETRY_ENABLED_KEY = "telemetry-enabled"
+    const val TELEMETRY_ENDPOINT_KEY = "telemetry-endpoint"
+    const val DEFAULT_TELEMETRY_ENDPOINT = "http://telemetry.freenet.org:4318"
+    const val LEGACY_TELEMETRY_ENDPOINT = "http://nova.locut.us:4318"
     const val FILE_PROVIDER_SUFFIX = ".fileprovider"
 
     fun file(context: Context): File =
@@ -170,11 +174,22 @@ internal object ConfigToml {
     fun upsertInt(text: String, key: String, value: Int): String =
         upsertLong(text, key, value.toLong())
 
-    fun upsertLong(text: String, key: String, value: Long): String {
-        val line = "$key = $value"
+    fun upsertLong(text: String, key: String, value: Long): String =
+        upsertRawValue(text, key, value.toString())
+
+    fun upsertBoolean(text: String, key: String, value: Boolean): String =
+        upsertRawValue(text, key, value.toString())
+
+    fun upsertString(text: String, key: String, value: String): String {
+        val escaped = value.replace("\\", "\\\\").replace("\"", "\\\"")
+        return upsertRawValue(text, key, "\"$escaped\"")
+    }
+
+    private fun upsertRawValue(text: String, key: String, rawValue: String): String {
+        val line = "$key = $rawValue"
         val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*.*$")
         return if (regex.containsMatchIn(text)) {
-            regex.replaceFirst(text, line)
+            regex.replaceFirst(text, Regex.escapeReplacement(line))
         } else if (text.isBlank()) {
             "$line\n"
         } else {
@@ -190,6 +205,33 @@ internal object ConfigToml {
     fun parseLong(text: String, key: String): Long? {
         val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*(\\d+)")
         return regex.find(text)?.groupValues?.get(1)?.toLongOrNull()
+    }
+
+    fun parseBoolean(text: String, key: String): Boolean? {
+        val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*(true|false)\\b")
+        return regex.find(text)?.groupValues?.get(1)?.toBooleanStrictOrNull()
+    }
+
+    fun parseString(text: String, key: String): String? {
+        val regex = Regex("(?m)^[ \\t]*${Regex.escape(key)}[ \\t]*=[ \\t]*\"([^\"]*)\"")
+        return regex.find(text)?.groupValues?.get(1)
+    }
+
+    fun migrateDefaultTelemetryEnabled(text: String, alreadyMigrated: Boolean): String =
+        if (alreadyMigrated) text else upsertBoolean(text, TELEMETRY_ENABLED_KEY, true)
+
+    fun applyTelemetryEndpoint(
+        text: String,
+        resolvedEndpoint: String?,
+        previousResolvedEndpoint: String?,
+    ): String {
+        val target = resolvedEndpoint?.trim()?.takeIf { it.isNotEmpty() } ?: return text
+        val existing = parseString(text, TELEMETRY_ENDPOINT_KEY)?.trim()
+        val canReplace = existing.isNullOrEmpty() ||
+            existing == DEFAULT_TELEMETRY_ENDPOINT ||
+            existing == LEGACY_TELEMETRY_ENDPOINT ||
+            (!previousResolvedEndpoint.isNullOrBlank() && existing == previousResolvedEndpoint.trim())
+        return if (canReplace) upsertString(text, TELEMETRY_ENDPOINT_KEY, target) else text
     }
 
     fun removeKey(text: String, key: String): String {
