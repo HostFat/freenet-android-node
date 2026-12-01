@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "You can now configure separate Freenet upload bandwidth profiles for On Wi-Fi and Off Wi-Fi (including Off to auto-stop off Wi-Fi, presets, custom speed, and metered Wi-Fi handling). Also fixed a gateway refresh bug on core updates when DNS is temporarily offline."
+        "Added a live Current network status line showing which upload profile is active (including hotspots and VPNs), reordered Node runs when to Manual / Always / Schedule / Charging, and re-enabled Freenet network telemetry."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
