@@ -1,7 +1,6 @@
 package org.freenet.androidnode
 
 import android.net.Uri
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -58,9 +57,88 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
+internal fun RecentLogsPanel(
+    modifier: Modifier = Modifier,
+    onClose: () -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val panelScope = rememberCoroutineScope()
+    var logs by remember { mutableStateOf("Collecting logs…") }
+    var logsExportMessage by remember { mutableStateOf<String?>(null) }
+    val exportLogs = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("text/plain"),
+    ) { uri ->
+        if (uri != null) {
+            val content = logs
+            panelScope.launch {
+                logsExportMessage = withContext(Dispatchers.IO) {
+                    writeTextToUri(context, uri, content)
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                logs = withContext(Dispatchers.IO) { formatRecentLogs() }
+                delay(2_000)
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Button(
+                onClick = { copyToClipboard(context, logs) },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    stringResource(R.string.copy_all_logs),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(
+                onClick = { exportLogs.launch("freenet-node-logs.txt") },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    stringResource(R.string.export_logs),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            OutlinedButton(onClick = onClose) {
+                Text(stringResource(R.string.config_close))
+            }
+        }
+        logsExportMessage?.let { message ->
+            Text(message, style = MaterialTheme.typography.bodySmall)
+        }
+        ScrollableMonospaceBox(
+            text = logs,
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+        )
+    }
+}
+
+@Composable
 internal fun DiagnosticsPanel(
     modifier: Modifier = Modifier,
     onClose: () -> Unit,
+    onShowLogs: () -> Unit,
     onIdentityRestored: () -> Unit,
     onEditConfig: () -> Unit,
     onOpenExternal: () -> Unit,
@@ -91,9 +169,7 @@ internal fun DiagnosticsPanel(
     val lifecycleOwner = LocalLifecycleOwner.current
     val panelScope = rememberCoroutineScope()
     var snapshot by remember { mutableStateOf("Collecting diagnostics…") }
-    var logs by remember { mutableStateOf("Collecting logs…") }
     var storage by remember { mutableStateOf<StorageBreakdown?>(null) }
-    var showLogs by remember { mutableStateOf(false) }
     var identityMessage by remember { mutableStateOf<String?>(null) }
     var pendingExportUri by remember { mutableStateOf<Uri?>(null) }
     var pendingImportUri by remember { mutableStateOf<Uri?>(null) }
@@ -130,19 +206,6 @@ internal fun DiagnosticsPanel(
             }
         }
     }
-    var logsExportMessage by remember { mutableStateOf<String?>(null) }
-    val exportLogs = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("text/plain"),
-    ) { uri ->
-        if (uri != null) {
-            val content = logs
-            panelScope.launch {
-                logsExportMessage = withContext(Dispatchers.IO) {
-                    writeTextToUri(context, uri, content)
-                }
-            }
-        }
-    }
     var showReportDialog by remember { mutableStateOf(false) }
     var reportComment by remember { mutableStateOf("") }
     var reportSending by remember { mutableStateOf(false) }
@@ -153,7 +216,6 @@ internal fun DiagnosticsPanel(
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
                 snapshot = withContext(Dispatchers.IO) { diagnosticSnapshot() }
-                logs = withContext(Dispatchers.IO) { formatRecentLogs() }
                 delay(2_000)
             }
         }
@@ -163,63 +225,24 @@ internal fun DiagnosticsPanel(
         storage = withContext(Dispatchers.IO) { NodeStorageStats.measure(context) }
     }
 
-    BackHandler(enabled = showLogs) {
-        showLogs = false
-    }
-
-    if (showLogs) {
-        Column(
-            modifier = modifier
-                .fillMaxSize()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    onClick = { copyToClipboard(context, logs) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.copy_all_logs), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(
-                    onClick = { exportLogs.launch("freenet-node-logs.txt") },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(stringResource(R.string.export_logs), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                OutlinedButton(onClick = { showLogs = false }) {
-                    Text(stringResource(R.string.config_close))
-                }
+            OutlinedButton(onClick = onClose) {
+                Text("← " + stringResource(R.string.drawer_back))
             }
-            logsExportMessage?.let { message ->
-                Text(message, style = MaterialTheme.typography.bodySmall)
-            }
-            ScrollableMonospaceBox(
-                text = logs,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f),
+            Text(
+                stringResource(R.string.for_nerds_title),
+                style = MaterialTheme.typography.titleLarge,
             )
         }
-        return
-    }
-
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .padding(12.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        OutlinedButton(
-            onClick = onClose,
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(stringResource(R.string.config_close))
-        }
+        HorizontalDivider()
         Text(
             stringResource(R.string.config_toml_heading),
             style = MaterialTheme.typography.bodySmall,
@@ -278,7 +301,7 @@ internal fun DiagnosticsPanel(
             Text(message, style = MaterialTheme.typography.bodySmall)
         }
         OutlinedButton(
-            onClick = { showLogs = true },
+            onClick = onShowLogs,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.recent_logs))

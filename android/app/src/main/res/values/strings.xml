@@ -145,12 +145,7 @@
     <string name="drawer_back">Back</string>
     <string name="qs_tile_label">Freenet</string>
     <string name="open_in_freenet">Open in Freenet</string>
-    <string name="freenet_links_title">Freenet links</string>
-    <string name="freenet_links_hint">Open freenet: links, freenet.org/open links, or share any Freenet URL to this app from other apps.</string>
-    <string name="auto_start_on_link">Auto-start node when opening a Freenet link</string>
-    <string name="open_default_link_settings">Android default link settings</string>
     <string name="opening_link_starting_node">Starting node to open Freenet link…</string>
-    <string name="opening_link_start_prompt">Start the Freenet node to open this link?</string>
     <string name="opening_link_save_prompt_title">Save Freenet site?</string>
     <string name="opening_link_save_prompt_body">Add this site to Freenet Sites so you can open it again later.</string>
     <string name="data_usage_heading">Data used</string>

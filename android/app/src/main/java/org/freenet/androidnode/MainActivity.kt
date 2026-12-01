@@ -8,7 +8,6 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -108,6 +107,8 @@ private val MenuEdgeBandMinWidth = 24.dp
 private val MenuTabHeight = 120.dp
 private val MenuEdgeOpenDrag = 48.dp
 
+private enum class DrawerSection { Main, Settings, Nerds }
+
 class MainActivity : ComponentActivity() {
     private val nodeViewModel: NodeViewModel by viewModels()
     private val mutableIncomingLink = MutableStateFlow<String?>(null)
@@ -185,9 +186,8 @@ private fun NodeScreen(
     val drawerScroll = rememberScrollState()
     val scope = rememberCoroutineScope()
     var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var showDrawerSettings by rememberSaveable { mutableStateOf(false) }
-    var openWithPref by remember { mutableStateOf(FreenetSites.openWith(context)) }
-    var showDiagnostics by rememberSaveable { mutableStateOf(false) }
+    var drawerSection by rememberSaveable { mutableStateOf(DrawerSection.Main) }
+    var showLogs by rememberSaveable { mutableStateOf(false) }
     var showSites by rememberSaveable { mutableStateOf(false) }
     var showConfigEditor by rememberSaveable { mutableStateOf(false) }
     var showNoEditor by rememberSaveable { mutableStateOf(false) }
@@ -204,7 +204,7 @@ private fun NodeScreen(
     var offerSaveLink by remember { mutableStateOf<String?>(null) }
     var saveLinkName by remember { mutableStateOf("") }
 
-    val showingSubPanel = showDiagnostics || showConfigEditor || showSites
+    val showingSubPanel = showLogs || showConfigEditor || showSites
 
     fun adoptConfigFingerprint(userInitiatedEdit: Boolean) {
         val now = ConfigToml.fingerprint(context)
@@ -332,11 +332,12 @@ private fun NodeScreen(
 
     BackHandler(enabled = drawerState.isOpen || showingSubPanel) {
         when {
-            drawerState.isOpen && showDrawerSettings -> showDrawerSettings = false
+            drawerState.isOpen && drawerSection != DrawerSection.Main ->
+                drawerSection = DrawerSection.Main
             drawerState.isOpen -> closeDrawer()
             showConfigEditor -> showConfigEditor = false
             showSites -> showSites = false
-            else -> showDiagnostics = false
+            else -> showLogs = false
         }
     }
 
@@ -355,27 +356,7 @@ private fun NodeScreen(
         }
     }
 
-    fun openSystemDefaultLinkSettings() {
-        val packageUri = Uri.parse("package:${context.packageName}")
-        val opened = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_APP_OPEN_BY_DEFAULT_SETTINGS, packageUri),
-                )
-            }.isSuccess
-        } else {
-            false
-        }
-        if (!opened) {
-            runCatching {
-                context.startActivity(
-                    Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri),
-                )
-            }
-        }
-    }
-
-    LaunchedEffect(incomingLink, nodeState.state, policyState.autoStartOnLink) {
+    LaunchedEffect(incomingLink, nodeState.state) {
         val target = incomingLink ?: return@LaunchedEffect
         if (nodeState.state == NodePhase.RunningNetwork) {
             autoStartedForLink = null
@@ -388,7 +369,6 @@ private fun NodeScreen(
                 OpenWith.ASK -> askViewerForLink = target
             }
         } else if (
-            policyState.autoStartOnLink &&
             nodeState.state != NodePhase.Starting &&
             autoStartedForLink != target
         ) {
@@ -420,16 +400,14 @@ private fun NodeScreen(
             MenuEdgeHint.markOpened(context)
             menuSeen.value = true
             menuPeek.snapTo(0f)
-            openWithPref = FreenetSites.openWith(context)
             DataUsageRepository.refresh(context)
         } else if (drawerState.currentValue == DrawerValue.Closed) {
-            showDrawerSettings = false
+            drawerSection = DrawerSection.Main
         }
     }
-    LaunchedEffect(showDrawerSettings) {
+    LaunchedEffect(drawerSection) {
         drawerScroll.scrollTo(0)
-        if (showDrawerSettings) {
-            openWithPref = FreenetSites.openWith(context)
+        if (drawerSection == DrawerSection.Settings) {
             DataUsageRepository.refresh(context)
         }
     }
@@ -459,13 +437,14 @@ private fun NodeScreen(
                         .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (showDrawerSettings) {
+                    when (drawerSection) {
+                        DrawerSection.Settings -> {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
-                            OutlinedButton(onClick = { showDrawerSettings = false }) {
+                            OutlinedButton(onClick = { drawerSection = DrawerSection.Main }) {
                                 Text("← " + stringResource(R.string.drawer_back))
                             }
                             Text(
@@ -493,20 +472,6 @@ private fun NodeScreen(
                             },
                             startOnBoot = policyState.startOnBoot,
                             onStartOnBoot = nodeViewModel::setStartOnBoot,
-                        )
-                        HorizontalDivider()
-                        FreenetLinksSettingsSection(
-                            openWith = openWithPref,
-                            onOpenWith = { selected ->
-                                openWithPref = selected
-                                FreenetSites.setOpenWith(context, selected)
-                            },
-                            autoStartOnLink = policyState.autoStartOnLink,
-                            onAutoStartOnLink = nodeViewModel::setAutoStartOnLink,
-                            onOpenSystemLinkSettings = {
-                                openSystemDefaultLinkSettings()
-                                closeDrawer()
-                            },
                         )
                         HorizontalDivider()
                         NetworkBandwidthSection(
@@ -644,7 +609,82 @@ private fun NodeScreen(
                                 style = MaterialTheme.typography.bodySmall,
                             )
                         }
-                    } else {
+                        }
+                        DrawerSection.Nerds -> {
+                            DiagnosticsPanel(
+                                onClose = { drawerSection = DrawerSection.Main },
+                                onShowLogs = {
+                                    scope.launch {
+                                        drawerState.close()
+                                        showSites = false
+                                        showConfigEditor = false
+                                        showLogs = true
+                                    }
+                                },
+                                onIdentityRestored = {
+                                    val live = NodeRepository.state.value
+                                    if (networkNodeIsLive(live.state, live.mode)) {
+                                        pendingRestart = PendingRestart.Identity
+                                    }
+                                },
+                                onEditConfig = {
+                                    configFingerprint = ConfigToml.fingerprint(context)
+                                    scope.launch {
+                                        drawerState.close()
+                                        showSites = false
+                                        showLogs = false
+                                        showConfigEditor = true
+                                    }
+                                },
+                                onOpenExternal = {
+                                    if (!ConfigToml.isComplete(ConfigToml.read(context))) {
+                                        scope.launch {
+                                            drawerState.close()
+                                            showSites = false
+                                            showLogs = false
+                                            showConfigEditor = true
+                                        }
+                                    } else {
+                                        configFingerprint = ConfigToml.fingerprint(context)
+                                        val intent = runCatching {
+                                            ConfigToml.editorIntent(context)
+                                        }.getOrNull()
+                                        if (intent == null) {
+                                            showNoEditor = true
+                                        } else {
+                                            awaitingExternalConfigEdit = true
+                                            externalConfigLauncher.launch(intent)
+                                            closeDrawer()
+                                        }
+                                    }
+                                },
+                                policies = policyState,
+                                udpPortInUse = nodeState.udpPortInUse,
+                                notifyUdpBusy = policyState.notifyUdpBusy,
+                                onNotifyUdpBusy = nodeViewModel::setNotifyUdpBusy,
+                                minConnections = policyState.minConnections,
+                                maxConnections = policyState.maxConnections,
+                                onSaveConnectionLimits = ::saveConnectionLimits,
+                                notifyConnected = policyState.notifyConnected,
+                                notifyStopped = policyState.notifyStopped,
+                                onNotifyConnected = nodeViewModel::setNotifyConnected,
+                                onNotifyStopped = nodeViewModel::setNotifyStopped,
+                                includePrereleases = includePrereleases,
+                                onIncludePrereleases = {
+                                    UpdateCheckRepository.setIncludePrereleases(context, it)
+                                },
+                                onSaveUdpPortSettings = ::saveUdpPortSettings,
+                                onUseSavedUdp = { applyUdpFallback(UdpPortMode.Saved) },
+                                onUseRandomUdp = { applyUdpFallback(UdpPortMode.Random) },
+                                onReset = { pendingReset = true },
+                                canRestoreBackup = !nodeState.serviceActive,
+                                autoRestartOnCrash = policyState.autoRestartOnCrash,
+                                onAutoRestartOnCrash = nodeViewModel::setAutoRestartOnCrash,
+                                restoreMessage = restoreMessage,
+                                onRestoreBackup = nodeViewModel::restoreBackup,
+                            )
+                        }
+                        DrawerSection.Main -> {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -697,7 +737,7 @@ private fun NodeScreen(
                                 scope.launch {
                                     drawerState.close()
                                     showSites = true
-                                    showDiagnostics = false
+                                    showLogs = false
                                     showConfigEditor = false
                                 }
                             },
@@ -735,19 +775,13 @@ private fun NodeScreen(
                         )
                         HorizontalDivider()
                         OutlinedButton(
-                            onClick = { showDrawerSettings = true },
+                            onClick = { drawerSection = DrawerSection.Settings },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(stringResource(R.string.settings_title))
                         }
                         OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    drawerState.close()
-                                    showSites = false
-                                    showDiagnostics = true
-                                }
-                            },
+                            onClick = { drawerSection = DrawerSection.Nerds },
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(stringResource(R.string.for_nerds_title))
@@ -786,6 +820,7 @@ private fun NodeScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.labelSmall,
                         )
+                        }
                     }
                 }
             }
@@ -813,59 +848,10 @@ private fun NodeScreen(
                         withNotificationPermission(nodeViewModel::startNetworkNode)
                     },
                 )
-            } else if (showDiagnostics) {
-                DiagnosticsPanel(
+            } else if (showLogs) {
+                RecentLogsPanel(
                     modifier = Modifier.fillMaxSize(),
-                    onClose = { showDiagnostics = false },
-                    onIdentityRestored = {
-                        val live = NodeRepository.state.value
-                        if (networkNodeIsLive(live.state, live.mode)) {
-                            pendingRestart = PendingRestart.Identity
-                        }
-                    },
-                    onEditConfig = {
-                        configFingerprint = ConfigToml.fingerprint(context)
-                        showSites = false
-                        showConfigEditor = true
-                    },
-                    onOpenExternal = {
-                        if (!ConfigToml.isComplete(ConfigToml.read(context))) {
-                            showConfigEditor = true
-                        } else {
-                            configFingerprint = ConfigToml.fingerprint(context)
-                            val intent = runCatching { ConfigToml.editorIntent(context) }.getOrNull()
-                            if (intent == null) {
-                                showNoEditor = true
-                            } else {
-                                awaitingExternalConfigEdit = true
-                                externalConfigLauncher.launch(intent)
-                            }
-                        }
-                    },
-                    policies = policyState,
-                    udpPortInUse = nodeState.udpPortInUse,
-                    notifyUdpBusy = policyState.notifyUdpBusy,
-                    onNotifyUdpBusy = nodeViewModel::setNotifyUdpBusy,
-                    minConnections = policyState.minConnections,
-                    maxConnections = policyState.maxConnections,
-                    onSaveConnectionLimits = ::saveConnectionLimits,
-                    notifyConnected = policyState.notifyConnected,
-                    notifyStopped = policyState.notifyStopped,
-                    onNotifyConnected = nodeViewModel::setNotifyConnected,
-                    onNotifyStopped = nodeViewModel::setNotifyStopped,
-                    includePrereleases = includePrereleases,
-                    onIncludePrereleases = {
-                        UpdateCheckRepository.setIncludePrereleases(context, it)
-                    },
-                    onSaveUdpPortSettings = ::saveUdpPortSettings,
-                    onUseSavedUdp = { applyUdpFallback(UdpPortMode.Saved) },
-                    onUseRandomUdp = { applyUdpFallback(UdpPortMode.Random) },
-                    onReset = { pendingReset = true },
-                    canRestoreBackup = !nodeState.serviceActive,
-                    autoRestartOnCrash = policyState.autoRestartOnCrash,
-                    onAutoRestartOnCrash = nodeViewModel::setAutoRestartOnCrash,
-                    restoreMessage = restoreMessage,
-                    onRestoreBackup = nodeViewModel::restoreBackup,
+                    onClose = { showLogs = false },
                 )
             } else {
                 DashboardPanel(
@@ -1026,7 +1012,6 @@ private fun NodeScreen(
 
     val pendingLink = incomingLink
     if (pendingLink != null && nodeState.state != NodePhase.RunningNetwork) {
-        val starting = nodeState.state == NodePhase.Starting || autoStartedForLink == pendingLink
         AlertDialog(
             onDismissRequest = {
                 autoStartedForLink = null
@@ -1035,30 +1020,11 @@ private fun NodeScreen(
             title = { Text(stringResource(R.string.open_in_freenet)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        if (starting) {
-                            stringResource(R.string.opening_link_starting_node)
-                        } else {
-                            stringResource(R.string.opening_link_start_prompt)
-                        },
-                    )
-                    if (starting) {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
+                    Text(stringResource(R.string.opening_link_starting_node))
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
             },
-            confirmButton = {
-                if (!starting) {
-                    Button(
-                        onClick = {
-                            autoStartedForLink = pendingLink
-                            withNotificationPermission(nodeViewModel::startNetworkNode)
-                        },
-                    ) {
-                        Text(stringResource(R.string.yes))
-                    }
-                }
-            },
+            confirmButton = {},
             dismissButton = {
                 TextButton(
                     onClick = {

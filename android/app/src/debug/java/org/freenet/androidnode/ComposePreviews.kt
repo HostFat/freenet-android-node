@@ -89,6 +89,7 @@ fun DiagnosticsPreview() {
                 onAutoRestartOnCrash = {},
                 restoreMessage = null,
                 onRestoreBackup = {},
+                onShowLogs = {},
             )
         }
     }
