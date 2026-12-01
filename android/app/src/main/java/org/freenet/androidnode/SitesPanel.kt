@@ -168,18 +168,18 @@ internal fun SitesPanel(
                 onDismissRequest = { showOpenWithMenu = false },
             ) {
                 DropdownMenuItem(
-                    text = { Text(stringResource(R.string.open_in_app)) },
-                    onClick = {
-                        openWith = OpenWith.APP
-                        FreenetSites.setOpenWith(context, OpenWith.APP)
-                        showOpenWithMenu = false
-                    },
-                )
-                DropdownMenuItem(
                     text = { Text(stringResource(R.string.open_in_browser)) },
                     onClick = {
                         openWith = OpenWith.BROWSER
                         FreenetSites.setOpenWith(context, OpenWith.BROWSER)
+                        showOpenWithMenu = false
+                    },
+                )
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.open_in_app)) },
+                    onClick = {
+                        openWith = OpenWith.APP
+                        FreenetSites.setOpenWith(context, OpenWith.APP)
                         showOpenWithMenu = false
                     },
                 )

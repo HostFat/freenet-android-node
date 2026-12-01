@@ -157,4 +157,13 @@ class SiteActivityNavigationTest {
             ),
         )
     }
+
+    @Test
+    fun freenetSitesOpenWithDefaultsToBrowser() {
+        assertEquals(OpenWith.BROWSER, FreenetSites.parseOpenWith(null))
+        assertEquals(OpenWith.BROWSER, FreenetSites.parseOpenWith(""))
+        assertEquals(OpenWith.BROWSER, FreenetSites.parseOpenWith("browser"))
+        assertEquals(OpenWith.APP, FreenetSites.parseOpenWith("app"))
+        assertEquals(OpenWith.ASK, FreenetSites.parseOpenWith("ask"))
+    }
 }

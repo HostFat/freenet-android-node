@@ -67,12 +67,16 @@ internal object FreenetSites {
         ),
     )
 
-    fun openWith(context: Context): OpenWith =
-        when (prefs(context).getString(KEY_OPEN_WITH, null)) {
-            "browser" -> OpenWith.BROWSER
+    internal fun parseOpenWith(raw: String?): OpenWith =
+        when (raw) {
+            "app" -> OpenWith.APP
             "ask" -> OpenWith.ASK
-            else -> OpenWith.APP
+            "browser" -> OpenWith.BROWSER
+            else -> OpenWith.BROWSER
         }
+
+    fun openWith(context: Context): OpenWith =
+        parseOpenWith(prefs(context).getString(KEY_OPEN_WITH, null))
 
     fun setOpenWith(context: Context, value: OpenWith) {
         val raw = when (value) {
