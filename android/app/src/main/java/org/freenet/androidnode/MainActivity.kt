@@ -25,6 +25,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -88,6 +89,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -332,7 +334,9 @@ private fun NodeScreen(
 
     BackHandler(enabled = drawerState.isOpen || showingSubPanel) {
         when {
-            drawerState.isOpen && drawerSection != DrawerSection.Main ->
+            drawerState.isOpen && drawerSection == DrawerSection.Nerds ->
+                drawerSection = DrawerSection.Settings
+            drawerState.isOpen && drawerSection == DrawerSection.Settings ->
                 drawerSection = DrawerSection.Main
             drawerState.isOpen -> closeDrawer()
             showConfigEditor -> showConfigEditor = false
@@ -435,14 +439,24 @@ private fun NodeScreen(
                         ),
                 ) {
                     if (drawerSection != DrawerSection.Main) {
+                        val headerButtonPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            OutlinedButton(onClick = { drawerSection = DrawerSection.Main }) {
+                            OutlinedButton(
+                                onClick = {
+                                    drawerSection = if (drawerSection == DrawerSection.Nerds) {
+                                        DrawerSection.Settings
+                                    } else {
+                                        DrawerSection.Main
+                                    }
+                                },
+                                contentPadding = headerButtonPadding,
+                            ) {
                                 Text("← " + stringResource(R.string.drawer_back))
                             }
                             Text(
@@ -453,8 +467,19 @@ private fun NodeScreen(
                                         R.string.for_nerds_title
                                     },
                                 ),
-                                style = MaterialTheme.typography.titleLarge,
+                                style = MaterialTheme.typography.titleMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
                             )
+                            if (drawerSection == DrawerSection.Nerds) {
+                                OutlinedButton(
+                                    onClick = { drawerSection = DrawerSection.Main },
+                                    contentPadding = headerButtonPadding,
+                                ) {
+                                    Text(stringResource(R.string.drawer_main))
+                                }
+                            }
                         }
                         HorizontalDivider()
                     }
@@ -624,11 +649,18 @@ private fun NodeScreen(
                             pauseOnHot = policyState.pauseOnHot,
                             onPauseOnHot = nodeViewModel::setPauseOnHot,
                         )
+                        HorizontalDivider()
+                        OutlinedButton(
+                            onClick = { drawerSection = DrawerSection.Nerds },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.for_nerds_title))
+                        }
                         }
                         DrawerSection.Nerds -> {
                             DiagnosticsPanel(
                                 showHeader = false,
-                                onClose = { drawerSection = DrawerSection.Main },
+                                onClose = { drawerSection = DrawerSection.Settings },
                                 onShowLogs = {
                                     scope.launch {
                                         drawerState.close()
@@ -795,12 +827,6 @@ private fun NodeScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(stringResource(R.string.settings_title))
-                        }
-                        OutlinedButton(
-                            onClick = { drawerSection = DrawerSection.Nerds },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.for_nerds_title))
                         }
                         val appVersion = remember {
                             runCatching {

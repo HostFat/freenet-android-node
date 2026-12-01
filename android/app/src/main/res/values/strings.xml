@@ -143,6 +143,7 @@
     <string name="bandwidth_custom_range_hint">Range: 10 KB/s to 10 GB/s.</string>
     <string name="settings_title">Settings</string>
     <string name="drawer_back">Back</string>
+    <string name="drawer_main">Main</string>
     <string name="qs_tile_label">Freenet</string>
     <string name="open_in_freenet">Open in Freenet</string>
     <string name="opening_link_starting_node">Starting node to open Freenet link…</string>
