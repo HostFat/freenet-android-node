@@ -767,6 +767,14 @@ private fun NodeScreen(
                                 style = MaterialTheme.typography.bodyLarge,
                             )
                         }
+                        val manualStopNotice = manualStopPolicyNotice(nodeState, policyState)
+                        if (manualStopNotice != null) {
+                            Text(
+                                manualStopNotice,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                            )
+                        }
                         val scheduleLine = scheduleMenuLine(scheduleNowMs, policyState)
                         if (
                             scheduleLine != null &&

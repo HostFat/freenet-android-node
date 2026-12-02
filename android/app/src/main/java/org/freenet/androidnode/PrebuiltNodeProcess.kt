@@ -168,10 +168,20 @@ internal object PrebuiltNodeProcess {
 
         // The musl binary cannot use Android's DNS resolver, so download the
         // gateway index with the app's TLS stack and resolve hostnames (both
-        // gateways and the telemetry collector) here.
+        // gateways and the telemetry collector) in parallel here.
         val gatewaysReady = java.util.concurrent.atomic.AtomicBoolean(false)
         val resolvedTelemetryRef = java.util.concurrent.atomic.AtomicReference<String?>(null)
         appendInfoLog("checking gateway files")
+        val telemetryThread = Thread({
+            runCatching {
+                resolvedTelemetryRef.set(resolveTelemetryEndpoint())
+            }.onFailure {
+                appendInfoLog("telemetry endpoint DNS lookup failed: ${it.message}")
+            }
+        }, "telemetry-dns").apply {
+            isDaemon = true
+            start()
+        }
         val downloader = Thread({
             runCatching {
                 gatewaysReady.set(
@@ -180,25 +190,28 @@ internal object PrebuiltNodeProcess {
             }.onFailure {
                 appendInfoLog("gateway download failed: ${it.message}")
             }
-            runCatching {
-                resolvedTelemetryRef.set(resolveTelemetryEndpoint())
-            }.onFailure {
-                appendInfoLog("telemetry endpoint DNS lookup failed: ${it.message}")
-            }
         }, "gateways-download").apply {
             isDaemon = true
             start()
         }
         downloader.join(25_000)
         if (downloader.isAlive) {
-            appendInfoLog("gateway download timed out")
+            appendInfoLog("gateway download timed out; checking saved copy")
             downloader.interrupt()
+        }
+        if (!gatewaysReady.get() && hasReadySavedGateways(configDir, context.filesDir)) {
+            appendInfoLog("using saved gateways.toml fallback after refresh timeout/failure")
+            gatewaysReady.set(true)
         }
         if (!gatewaysReady.get()) {
             appendInfoLog("gateways.toml is not ready; refusing to start the node")
             return Result.failure(
                 IllegalStateException("Gateway file is not ready; check the network and retry"),
             )
+        }
+        telemetryThread.join(3_000)
+        if (telemetryThread.isAlive) {
+            telemetryThread.interrupt()
         }
         val resolvedTelemetry = resolvedTelemetryRef.get()
         val telemetryAlreadyMigrated = runtimePrefs.getBoolean(TELEMETRY_MIGRATED_KEY, false)
@@ -441,23 +454,49 @@ internal object PrebuiltNodeProcess {
         } else {
             ""
         }
+        val savedValid = savedIndex.isNotBlank() && GATEWAY_KEY.containsMatchIn(savedIndex)
         appendInfoLog("fetching $GATEWAYS_INDEX")
         val fetchedIndex = runCatching { httpGet(GATEWAYS_INDEX, 5_000) }
             .onFailure { appendInfoLog("gateway index download failed: ${it.message}") }
             .getOrDefault("")
         val fetchedValid = fetchedIndex.isNotBlank() && GATEWAY_KEY.containsMatchIn(fetchedIndex)
-        val rawIndex = listOf(fetchedIndex, savedIndex)
-            .firstOrNull { it.isNotBlank() && GATEWAY_KEY.containsMatchIn(it) }
-        require(rawIndex != null) { "gateway index is unavailable and no saved copy exists" }
-        val index = resolveGatewayHosts(rawIndex)
-        val current = if (gatewaysFile.isFile) gatewaysFile.readText() else ""
-        if (index != current) {
-            writeGatewayFile(configDir, gatewaysFile, index)
+        if (!fetchedValid && !savedValid) {
+            throw IllegalStateException("gateway index is unavailable and no saved copy exists")
         }
-        val keyPaths = Regex("""public[_-]key\s*=\s*"([^"]+)"""")
-            .findAll(index)
-            .map { it.groupValues[1] }
-            .toList()
+        if (fetchedValid) {
+            val freshReady = runCatching {
+                stageGatewayIndexAndKeys(
+                    configDir = configDir,
+                    workingDir = workingDir,
+                    gatewaysFile = gatewaysFile,
+                    rawIndex = fetchedIndex,
+                    refreshKeys = refreshKeys,
+                )
+            }.onFailure { error ->
+                appendInfoLog("fresh gateway index staging failed: ${error.message}")
+            }.getOrDefault(false)
+            if (freshReady) return true
+            if (!savedValid) return false
+            appendInfoLog("falling back to saved gateways.toml")
+        }
+        return stageGatewayIndexAndKeys(
+            configDir = configDir,
+            workingDir = workingDir,
+            gatewaysFile = gatewaysFile,
+            rawIndex = savedIndex,
+            refreshKeys = false,
+        )
+    }
+
+    private fun stageGatewayIndexAndKeys(
+        configDir: File,
+        workingDir: File,
+        gatewaysFile: File,
+        rawIndex: String,
+        refreshKeys: Boolean,
+    ): Boolean {
+        val index = resolveGatewayHosts(rawIndex)
+        val keyPaths = extractGatewayKeyPaths(index)
         require(keyPaths.isNotEmpty()) { "no gateway keys in the index" }
         val roots = listOf(configDir, workingDir).distinctBy { it.canonicalPath }
         var downloaded = 0
@@ -465,11 +504,11 @@ internal object PrebuiltNodeProcess {
         for (path in keyPaths) {
             val present = roots.map { File(it, path) }
             val allPresent = present.all { it.isFile && it.length() > 0L }
-            if (allPresent && !(refreshKeys && fetchedValid)) {
+            if (allPresent && !refreshKeys) {
                 continue
             }
             val local = present.firstOrNull { it.isFile && it.length() > 0L }
-            val pem = if (refreshKeys && fetchedValid) {
+            val pem = if (refreshKeys) {
                 runCatching {
                     val fresh = httpGet("https://freenet.org/$path", 5_000)
                     require(fresh.isNotBlank()) { "empty key $path" }
@@ -482,8 +521,9 @@ internal object PrebuiltNodeProcess {
             } else if (local != null) {
                 local.readText()
             } else {
+                val fresh = httpGet("https://freenet.org/$path", 5_000)
                 downloaded += 1
-                httpGet("https://freenet.org/$path", 5_000)
+                fresh
             }
             require(pem.isNotBlank()) { "empty key $path" }
             for (root in roots) {
@@ -493,23 +533,62 @@ internal object PrebuiltNodeProcess {
                 target.parentFile?.mkdirs()
                 target.writeText(pem)
             }
-            if (local != null && !(refreshKeys && fetchedValid)) {
+            if (local != null && !refreshKeys) {
                 copied += 1
                 appendInfoLog("gateway key $path copied to both roots")
             } else {
                 appendInfoLog("gateway key $path (${pem.length} bytes)")
             }
         }
-        appendInfoLog(
-            "gateway files ready: ${keyPaths.size} keys, $downloaded downloaded, $copied copied",
-        )
-        return keyPaths.all { path ->
+        val keysReady = keyPaths.all { path ->
             roots.all { root ->
                 val target = File(root, path)
                 target.isFile && target.length() > 0L
             }
         }
+        if (!keysReady) return false
+        val current = if (gatewaysFile.isFile) gatewaysFile.readText() else ""
+        if (index != current) {
+            writeGatewayFile(configDir, gatewaysFile, index)
+        }
+        appendInfoLog(
+            "gateway files ready: ${keyPaths.size} keys, $downloaded downloaded, $copied copied",
+        )
+        return true
     }
+
+    internal fun hasReadySavedGateways(configDir: File, workingDir: File): Boolean = runCatching {
+        val gatewaysFile = File(configDir, "gateways.toml")
+        if (!gatewaysFile.isFile || gatewaysFile.length() <= 0L) return@runCatching false
+        val savedIndex = gatewaysFile.readText()
+        if (!GATEWAY_KEY.containsMatchIn(savedIndex)) return@runCatching false
+        val keyPaths = extractGatewayKeyPaths(savedIndex)
+        if (keyPaths.isEmpty()) return@runCatching false
+        val roots = listOf(configDir, workingDir).distinctBy { it.canonicalPath }
+        for (path in keyPaths) {
+            val local = roots.map { File(it, path) }
+                .firstOrNull { it.isFile && it.length() > 0L }
+                ?: return@runCatching false
+            val pem = local.readText()
+            if (pem.isBlank()) return@runCatching false
+            for (root in roots) {
+                val target = File(root, path).canonicalFile
+                val prefix = root.canonicalPath + File.separator
+                if (!target.path.startsWith(prefix)) return@runCatching false
+                if (!target.isFile || target.length() <= 0L) {
+                    target.parentFile?.mkdirs()
+                    target.writeText(pem)
+                }
+            }
+        }
+        true
+    }.getOrDefault(false)
+
+    private fun extractGatewayKeyPaths(index: String): List<String> =
+        Regex("""public[_-]key\s*=\s*"([^"]+)"""")
+            .findAll(index)
+            .map { it.groupValues[1] }
+            .toList()
 
     private fun completeConfig(
         configDir: File,

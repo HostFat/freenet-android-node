@@ -101,8 +101,9 @@ object NodeRepository {
     fun stop(context: Context) {
         val appContext = context.applicationContext
         NodePolicyRepository.initialize(appContext)
-        if (NodePolicyRepository.state.value.power != NodePowerPolicy.Schedule) {
-            NodePolicyRepository.stopAutomaticScheduling(appContext)
+        if (NodePolicyRepository.state.value.automatic) {
+            NodePolicyRepository.setSuspended(appContext, true)
+            NodeScheduleAlarm.cancel(appContext)
         }
         if (!mutableState.value.serviceActive) {
             // The backend status call may block. Keep it off the caller thread.
@@ -161,7 +162,10 @@ object NodeRepository {
                 NodeService.reconcilePolicyIntent(appContext),
                 foreground = false,
             )
-        } else if (NodePolicyRepository.state.value.automatic) {
+        } else if (
+            NodePolicyRepository.state.value.automatic &&
+            !NodePolicyRepository.state.value.suspendedByUser
+        ) {
             startNodeService(
                 appContext,
                 NodeService.reconcilePolicyIntent(appContext),

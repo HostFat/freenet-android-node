@@ -31,11 +31,13 @@ class NodePolicyLifecycleInstrumentedTest {
 
             NodeRepository.stop(context)
             awaitUiState(NodePhase.Stopped, SHUTDOWN_TIMEOUT_MS)
-            assertFalse(NodePolicyRepository.state.value.suspendedByUser)
+            assertEquals(NodePowerPolicy.Charging, NodePolicyRepository.state.value.power)
+            assertTrue(NodePolicyRepository.state.value.suspendedByUser)
             assertEquals(NodePhase.Stopped, nativeState())
 
             NodeRepository.startNetwork(context)
             awaitUiState(NodePhase.RunningNetwork, START_TIMEOUT_MS)
+            assertEquals(NodePowerPolicy.Charging, NodePolicyRepository.state.value.power)
             assertFalse(NodePolicyRepository.state.value.suspendedByUser)
 
             NodeRepository.setPowerPolicy(context, NodePowerPolicy.Always)
@@ -51,9 +53,10 @@ class NodePolicyLifecycleInstrumentedTest {
             NodeRepository.setNetworkDataPolicy(context, NetworkDataPolicy.AnyValidated)
         }
 
-        assertEquals(NodePowerPolicy.Manual, NodePolicyRepository.state.value.power)
-        assertFalse(NodePolicyRepository.state.value.suspendedByUser)
+        assertEquals(NodePowerPolicy.Always, NodePolicyRepository.state.value.power)
+        assertTrue(NodePolicyRepository.state.value.suspendedByUser)
         assertEquals(NodePhase.Stopped, nativeState())
+        NodePolicyRepository.setPower(context, NodePowerPolicy.Manual)
     }
 
     private fun awaitUiState(expected: NodePhase, timeoutMs: Long) {

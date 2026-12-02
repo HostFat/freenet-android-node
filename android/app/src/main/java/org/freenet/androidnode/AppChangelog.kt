@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Added a dedicated Settings drawer view, system handling for freenet: and shared links, a Quick Settings tile, automatic low-battery & thermal pause, daily/monthly Wi-Fi vs Off Wi-Fi data usage counters, and read-only disk storage stats in For nerds."
+        "Fixed gateway startup failures on slow or changing mobile networks (better fallback to saved gateways plus automatic retry), and stopping the node manually now preserves Always / Schedule / Charging until you tap Start again."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {

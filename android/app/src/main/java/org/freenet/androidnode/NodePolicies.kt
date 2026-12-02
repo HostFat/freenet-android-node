@@ -137,6 +137,17 @@ internal fun menuBlockReason(
     }
 }
 
+internal fun manualStopPolicyNotice(
+    state: NodeUiState,
+    policies: NodePolicyState,
+): String? {
+    if (!policies.automatic || !policies.suspendedByUser) return null
+    if (state.serviceActive && state.state != NodePhase.Stopped && state.state != NodePhase.Paused) {
+        return null
+    }
+    return "Stopped manually. ${policies.power.shortLabel} is paused until you tap Start."
+}
+
 internal fun formatTrafficBytes(bytes: Long): String {
     if (bytes < 1024L) return "$bytes B"
     val kb = bytes / 1024.0

@@ -177,4 +177,80 @@ class DeviceHealthAndUsageTest {
             tmp.deleteRecursively()
         }
     }
+
+    @Test
+    fun manualStopPolicyNoticeAppearsOnlyWhenAutomaticPolicyIsSuspendedAndStopped() {
+        val stopped = NodeUiState(serviceActive = false, state = NodePhase.Stopped)
+        val running = NodeUiState(serviceActive = true, state = NodePhase.RunningNetwork)
+
+        assertEquals(
+            "Stopped manually. Always is paused until you tap Start.",
+            manualStopPolicyNotice(
+                stopped,
+                NodePolicyState(power = NodePowerPolicy.Always, suspendedByUser = true),
+            ),
+        )
+        assertEquals(
+            "Stopped manually. Charging is paused until you tap Start.",
+            manualStopPolicyNotice(
+                stopped,
+                NodePolicyState(power = NodePowerPolicy.Charging, suspendedByUser = true),
+            ),
+        )
+        assertEquals(
+            "Stopped manually. Schedule is paused until you tap Start.",
+            manualStopPolicyNotice(
+                stopped,
+                NodePolicyState(power = NodePowerPolicy.Schedule, suspendedByUser = true),
+            ),
+        )
+        assertNull(
+            manualStopPolicyNotice(
+                stopped,
+                NodePolicyState(power = NodePowerPolicy.Manual, suspendedByUser = true),
+            ),
+        )
+        assertNull(
+            manualStopPolicyNotice(
+                stopped,
+                NodePolicyState(power = NodePowerPolicy.Always, suspendedByUser = false),
+            ),
+        )
+        assertNull(
+            manualStopPolicyNotice(
+                running,
+                NodePolicyState(power = NodePowerPolicy.Always, suspendedByUser = true),
+            ),
+        )
+    }
+
+    @Test
+    fun savedGatewaysFallbackVerifiesKeysAndSyncsAcrossRoots() {
+        val tmp = Files.createTempDirectory("freenet-gateways-test").toFile()
+        try {
+            val configDir = File(tmp, "config").apply { mkdirs() }
+            val workingDir = File(tmp, "work").apply { mkdirs() }
+            assertFalse(PrebuiltNodeProcess.hasReadySavedGateways(configDir, workingDir))
+
+            val index = """
+                [[gateways]]
+                hostname = "1.2.3.4:31337"
+                public_key = "keys/gw1.pub"
+            """.trimIndent()
+            File(configDir, "gateways.toml").writeText(index)
+            // Missing key file -> not ready
+            assertFalse(PrebuiltNodeProcess.hasReadySavedGateways(configDir, workingDir))
+
+            // Present in configDir only -> synced to workingDir and ready
+            val keyFile = File(configDir, "keys/gw1.pub").apply {
+                parentFile?.mkdirs()
+                writeText("-----BEGIN PUBLIC KEY-----\nTEST\n-----END PUBLIC KEY-----\n")
+            }
+            assertTrue(PrebuiltNodeProcess.hasReadySavedGateways(configDir, workingDir))
+            assertTrue(File(workingDir, "keys/gw1.pub").isFile)
+            assertEquals(keyFile.readText(), File(workingDir, "keys/gw1.pub").readText())
+        } finally {
+            tmp.deleteRecursively()
+        }
+    }
 }

@@ -69,6 +69,9 @@ class NodeService : Service() {
     @Volatile
     private var crashRestartAttempt = 0
     private var crashRestartJob: Job? = null
+    @Volatile
+    private var gatewayRetryAttempt = 0
+    private var gatewayRetryJob: Job? = null
     private var scheduleJob: Job? = null
     @Volatile
     private var notifiedConnectedThisRun = false
@@ -206,6 +209,9 @@ class NodeService : Service() {
                 crashRestartAttempt = 0
                 crashRestartJob?.cancel()
                 crashRestartJob = null
+                gatewayRetryAttempt = 0
+                gatewayRetryJob?.cancel()
+                gatewayRetryJob = null
                 notifiedConnectedThisRun = false
                 startForegroundController("Evaluating node policies")
                 serviceScope.launch {
@@ -225,34 +231,27 @@ class NodeService : Service() {
                     userRequestedShutdown = true
                     crashRestartJob?.cancel()
                     crashRestartJob = null
-                    val scheduled = NodePolicyRepository.state.value.power == NodePowerPolicy.Schedule
-                    if (scheduled) {
-                        NodePolicyRepository.finishScheduleWindow(
-                            this@NodeService,
-                            System.currentTimeMillis(),
-                        )
-                        userRequestedShutdown = false
-                        shutDownNode(
-                            startId,
-                            keepController = true,
-                            waitingDetail = scheduleMenuLine(
-                                System.currentTimeMillis(),
-                                NodePolicyRepository.state.value,
-                            ) ?: "The node is waiting to connect again.",
-                        )
-                        armSchedule()
-                    } else {
-                        NodePolicyRepository.stopAutomaticScheduling(this@NodeService)
-                        shutDownNode(startId, paused = false)
+                    gatewayRetryJob?.cancel()
+                    gatewayRetryJob = null
+                    gatewayRetryAttempt = 0
+                    val policy = NodePolicyRepository.state.value
+                    if (policy.automatic) {
+                        NodePolicyRepository.setSuspended(this@NodeService, true)
+                        NodeScheduleAlarm.cancel(this@NodeService)
                     }
+                    shutDownNode(startId, paused = false, keepController = false)
                 }
             }
 
             ACTION_RESTART_NETWORK -> {
                 NodePolicyRepository.setSuspended(this, false)
                 userRequestedShutdown = false
+                crashRestartAttempt = 0
                 crashRestartJob?.cancel()
                 crashRestartJob = null
+                gatewayRetryAttempt = 0
+                gatewayRetryJob?.cancel()
+                gatewayRetryJob = null
                 notifiedConnectedThisRun = false
                 startForegroundImmediately()
                 serviceScope.launch {
@@ -270,7 +269,8 @@ class NodeService : Service() {
             }
 
             else -> {
-                if (NodePolicyRepository.state.value.automatic) {
+                val policy = NodePolicyRepository.state.value
+                if (policy.automatic && !policy.suspendedByUser) {
                     startForegroundController("Restoring the automatic node schedule")
                     serviceScope.launch {
                         lifecycleMutex.withLock { reconcilePolicy(startId, explicitStart = false) }
@@ -281,7 +281,12 @@ class NodeService : Service() {
                 }
             }
         }
-        return if (NodePolicyRepository.state.value.automatic) START_STICKY else START_NOT_STICKY
+        val currentPolicy = NodePolicyRepository.state.value
+        return if (currentPolicy.automatic && !currentPolicy.suspendedByUser) {
+            START_STICKY
+        } else {
+            START_NOT_STICKY
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -304,6 +309,7 @@ class NodeService : Service() {
         DataUsageRepository.flush(this)
         FreenetQuickSettingsTileService.requestUpdate(this)
         crashRestartJob?.cancel()
+        gatewayRetryJob?.cancel()
         connectivityRestartJob?.cancel()
         watchdogJob?.cancel()
         scheduleJob?.cancel()
@@ -372,16 +378,16 @@ class NodeService : Service() {
             val active = nativeIsActive()
 
             if (policy.suspendedByUser) {
+                gatewayRetryJob?.cancel()
+                gatewayRetryJob = null
                 if (active) {
                     shutDownNode(
                         startId = startId,
-                        paused = true,
-                        keepController = policy.automatic,
-                        waitingDetail = "Node paused by the user",
+                        paused = false,
+                        keepController = false,
                     )
-                } else if (policy.automatic) {
-                    publishControllerState("Node paused by the user", paused = true)
                 } else {
+                    shutdownCompleted = true
                     finishService(startId)
                 }
                 return
@@ -679,7 +685,11 @@ class NodeService : Service() {
                     return
                 }
                 if (policy.automatic) {
-                    publishControllerState(startStatus.detail)
+                    if (expectedFailure && errorCode != "PORT_IN_USE" && !userRequestedShutdown) {
+                        scheduleGatewayRetry(startStatus.detail)
+                    } else {
+                        publishControllerState(startStatus.detail)
+                    }
                 } else {
                     NodeRepository.publishFailure(startStatus.detail, response)
                     if (policy.notifyStopped) {
@@ -692,6 +702,9 @@ class NodeService : Service() {
             }
         }
         crashRestartAttempt = 0
+        gatewayRetryAttempt = 0
+        gatewayRetryJob?.cancel()
+        gatewayRetryJob = null
         appInitiatedStop = false
         beginStatusUpdates()
         // A start that stays isolated usually means a stale child process
@@ -1066,6 +1079,26 @@ class NodeService : Service() {
         }
     }
 
+    private fun scheduleGatewayRetry(detail: String) {
+        gatewayRetryJob?.cancel()
+        val delayMs = GATEWAY_RETRY_BACKOFF_MS[
+            gatewayRetryAttempt.coerceAtMost(GATEWAY_RETRY_BACKOFF_MS.lastIndex)
+        ]
+        gatewayRetryAttempt += 1
+        val waitLabel = if (delayMs >= 60_000L) "${delayMs / 60_000L}m" else "${delayMs / 1_000L}s"
+        publishControllerState("$detail. Retrying in $waitLabel…")
+        gatewayRetryJob = serviceScope.launch {
+            delay(delayMs)
+            lifecycleMutex.withLock {
+                if (userRequestedShutdown) return@withLock
+                val policy = NodePolicyRepository.state.value
+                if (!policy.automatic || policy.suspendedByUser) return@withLock
+                notifiedConnectedThisRun = false
+                reconcilePolicy(latestStartId, explicitStart = false)
+            }
+        }
+    }
+
     private var lastLoggedControllerDetail: String? = null
 
     private fun publishControllerState(detail: String, paused: Boolean = false) {
@@ -1151,6 +1184,13 @@ class NodeService : Service() {
         private const val MAX_CRASH_RESTARTS = 5
         private const val MAX_ISOLATED_RESTARTS = 3
         private val CRASH_RESTART_BACKOFF_MS = longArrayOf(2_000L, 5_000L, 15_000L, 30_000L, 60_000L)
+        private val GATEWAY_RETRY_BACKOFF_MS = longArrayOf(
+            15_000L,
+            30_000L,
+            60_000L,
+            120_000L,
+            300_000L,
+        )
         private const val TAG = "FreenetNodeService"
         private val ACTIVE_NATIVE_STATES = setOf(
             NodePhase.Starting,
