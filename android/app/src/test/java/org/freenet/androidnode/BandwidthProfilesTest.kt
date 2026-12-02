@@ -38,10 +38,10 @@ class BandwidthProfilesTest {
     private val vpnOverCellular = vpnOverWifi.copy(metered = true)
 
     @Test
-    fun defaultsUseUnlimitedOnWifiAndMobileMeteredOffWifi() {
+    fun defaultsUseHomeOnWifiAndMobileMeteredOffWifi() {
         val state = NodePolicyState()
-        assertEquals(BandwidthPreset.Unlimited, state.wifiBandwidth.preset)
-        assertNull(state.wifiBandwidth.uploadCapBytesPerSec)
+        assertEquals(BandwidthPreset.Home, state.wifiBandwidth.preset)
+        assertEquals(1_000_000L, state.wifiBandwidth.uploadCapBytesPerSec)
         assertEquals(BandwidthPreset.MobileMetered, state.offWifiBandwidth.preset)
         assertEquals(250_000L, state.offWifiBandwidth.uploadCapBytesPerSec)
         assertFalse(state.treatMeteredWifiAsOffWifi)
@@ -49,7 +49,7 @@ class BandwidthProfilesTest {
         assertTrue(state.networkEligible(unmeteredWifi))
         assertTrue(state.networkEligible(meteredWifi))
         assertTrue(state.networkEligible(cellular))
-        assertNull(state.activeBandwidthProfile(unmeteredWifi).uploadCapBytesPerSec)
+        assertEquals(1_000_000L, state.activeBandwidthProfile(unmeteredWifi).uploadCapBytesPerSec)
         assertEquals(250_000L, state.activeBandwidthProfile(cellular).uploadCapBytesPerSec)
     }
 
@@ -163,11 +163,11 @@ class BandwidthProfilesTest {
     fun currentNetworkProfileSummaryShowsActiveProfileForWifiHotspotVpnAndCellular() {
         val defaults = NodePolicyState()
         assertEquals(
-            "Current network: Wi-Fi (unmetered) → On Wi-Fi · Unlimited",
+            "Current network: Wi-Fi (unmetered) → On Wi-Fi · Home (1 MB/s)",
             currentNetworkProfileSummary(unmeteredWifi, defaults),
         )
         assertEquals(
-            "Current network: Wi-Fi (metered) → On Wi-Fi · Unlimited",
+            "Current network: Wi-Fi (metered) → On Wi-Fi · Home (1 MB/s)",
             currentNetworkProfileSummary(meteredWifi, defaults),
         )
         assertEquals(
@@ -178,7 +178,7 @@ class BandwidthProfilesTest {
             ),
         )
         assertEquals(
-            "Current network: VPN (unmetered) → On Wi-Fi · Unlimited",
+            "Current network: VPN (unmetered) → On Wi-Fi · Home (1 MB/s)",
             currentNetworkProfileSummary(vpnOverWifi, defaults),
         )
         assertEquals(

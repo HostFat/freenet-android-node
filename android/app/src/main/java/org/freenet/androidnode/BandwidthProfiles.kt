@@ -104,7 +104,7 @@ data class BandwidthProfile(
     }
 
     companion object {
-        val DefaultWifi = BandwidthProfile(BandwidthPreset.Unlimited)
+        val DefaultWifi = BandwidthProfile(BandwidthPreset.Home)
         val DefaultOffWifi = BandwidthProfile(BandwidthPreset.MobileMetered)
     }
 }
