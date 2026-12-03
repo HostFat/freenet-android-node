@@ -27,6 +27,9 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,26 +67,38 @@ internal fun RecentLogsPanel(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val panelScope = rememberCoroutineScope()
+    var selectedSource by remember { mutableStateOf(LogSource.Node) }
+    var filterQuery by remember { mutableStateOf("") }
     var logs by remember { mutableStateOf("Collecting logs…") }
     var logsExportMessage by remember { mutableStateOf<String?>(null) }
     val exportLogs = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/plain"),
     ) { uri ->
         if (uri != null) {
-            val content = logs
+            val source = selectedSource
+            val query = filterQuery
             panelScope.launch {
                 logsExportMessage = withContext(Dispatchers.IO) {
+                    val content = NodeLogFiles.buildExportText(context, source, query)
                     writeTextToUri(context, uri, content)
                 }
             }
         }
     }
 
-    LaunchedEffect(lifecycleOwner) {
+    LaunchedEffect(lifecycleOwner, selectedSource, filterQuery) {
+        if (filterQuery.isNotBlank()) {
+            delay(250)
+        }
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                logs = withContext(Dispatchers.IO) { formatRecentLogs() }
-                delay(2_000)
+                val updated = withContext(Dispatchers.IO) {
+                    NodeLogFiles.readSource(context, selectedSource, filterQuery)
+                }
+                if (updated != logs) {
+                    logs = updated
+                }
+                delay(if (filterQuery.isBlank()) 3_000 else 5_000)
             }
         }
     }
@@ -122,6 +137,51 @@ internal fun RecentLogsPanel(
                 Text(stringResource(R.string.config_close))
             }
         }
+        val sources = LogSource.entries
+        SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+            sources.forEachIndexed { index, source ->
+                SegmentedButton(
+                    selected = selectedSource == source,
+                    onClick = { selectedSource = source },
+                    shape = SegmentedButtonDefaults.itemShape(index = index, count = sources.size),
+                    label = {
+                        Text(
+                            stringResource(
+                                when (source) {
+                                    LogSource.Node -> R.string.logs_tab_node
+                                    LogSource.Errors -> R.string.logs_tab_errors
+                                    LogSource.Launcher -> R.string.logs_tab_launcher
+                                },
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                )
+            }
+        }
+        OutlinedTextField(
+            value = filterQuery,
+            onValueChange = { filterQuery = it },
+            singleLine = true,
+            placeholder = {
+                Text(
+                    stringResource(R.string.logs_filter_placeholder),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            },
+            trailingIcon = if (filterQuery.isNotEmpty()) {
+                {
+                    TextButton(onClick = { filterQuery = "" }) {
+                        Text(stringResource(R.string.logs_filter_clear))
+                    }
+                }
+            } else {
+                null
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
         logsExportMessage?.let { message ->
             Text(message, style = MaterialTheme.typography.bodySmall)
         }
