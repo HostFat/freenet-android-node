@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import kotlin.coroutines.coroutineContext
 import kotlin.jvm.Volatile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +67,10 @@ class NodeService : Service() {
     private var userRequestedShutdown = false
     @Volatile
     private var appInitiatedStop = false
+    @Volatile
+    private var startInProgress = false
+    @Volatile
+    private var manualSessionActive = false
     @Volatile
     private var crashRestartAttempt = 0
     private var crashRestartJob: Job? = null
@@ -206,6 +211,7 @@ class NodeService : Service() {
             ACTION_START_NETWORK -> {
                 NodePolicyRepository.setSuspended(this, false)
                 userRequestedShutdown = false
+                manualSessionActive = true
                 crashRestartAttempt = 0
                 crashRestartJob?.cancel()
                 crashRestartJob = null
@@ -229,6 +235,7 @@ class NodeService : Service() {
             ACTION_STOP -> serviceScope.launch {
                 lifecycleMutex.withLock {
                     userRequestedShutdown = true
+                    manualSessionActive = false
                     crashRestartJob?.cancel()
                     crashRestartJob = null
                     gatewayRetryJob?.cancel()
@@ -246,6 +253,7 @@ class NodeService : Service() {
             ACTION_RESTART_NETWORK -> {
                 NodePolicyRepository.setSuspended(this, false)
                 userRequestedShutdown = false
+                manualSessionActive = true
                 crashRestartAttempt = 0
                 crashRestartJob?.cancel()
                 crashRestartJob = null
@@ -593,153 +601,235 @@ class NodeService : Service() {
         policy: NodePolicyState = NodePolicyState(),
     ) {
         shutdownCompleted = false
-        val connectivity = connectivityMonitor.currentSnapshot()
-        if (!policy.networkEligible(connectivity)) {
-            val detail = policy.networkBlockReason(connectivity)
-            if (policy.automatic) {
-                publishControllerState(detail)
-            } else {
-                NodeRepository.publishFailure(detail, "NETWORK_POLICY_BLOCKED: $detail")
-                logControllerDetail(detail)
-                shutdownCompleted = true
-                finishService(startId)
-            }
-            return
-        }
-        val activeProfile = policy.activeBandwidthProfile(connectivity)
-        val uploadCap = activeProfile.uploadCapBytesPerSec
-        lastAppliedUploadCap = uploadCap
-        hasAppliedUploadCap = true
-        lastTrafficSent = 0L
-        lastTrafficReceived = 0L
-        val startedAt = SystemClock.elapsedRealtime()
-        startedAtElapsedRealtimeMs = startedAt
-        NodeRepository.publishStarting(startedAt, NodeMode.Network)
-        FreenetQuickSettingsTileService.requestUpdate(this)
-        getSharedPreferences(NodeBackup.PREFS, MODE_PRIVATE).edit()
-            .putBoolean("was_active", true)
-            .apply()
-        nodeNotificationManager.update(NodeRepository.state.value)
-        val response = withContext(Dispatchers.IO) {
-            if (BuildConfig.PREBUILT_NODE && NodeBackup.needsBackup(this@NodeService)) {
-                PrebuiltNodeProcess.killOrphan(this@NodeService)
-                val backup = NodeBackup.backup(this@NodeService)
-                NodeBackend.appendInfoLog(
-                    backup?.let { "backup written ${it.name}" } ?: "backup skipped",
-                )
-            }
-            val configJson = androidNodeConfigJson(
-                this@NodeService,
-                connectivity,
-                policy.networkData,
-                policy.minConnections,
-                policy.maxConnections,
-                policy.udpPortMode,
-                policy.udpPort,
-                uploadCapBytesPerSec = uploadCap,
-            )
-            NodeBackend.appendInfoLog("NodeService starting network node")
-            val result = NodeBackend.startNetwork(this@NodeService, configJson)
-            NodeBackend.appendInfoLog(
-                "NodeService start result ok=${result.isSuccess} " +
-                    "message=${result.exceptionOrNull()?.message ?: "none"}",
-            )
-            result.getOrElse {
-                "Start error: ${it.message ?: "unknown error"}"
-            }
-        }
-        NodeRepository.publishLifecycleResponse(response)
-        if (!responseIsSuccessful(response)) {
-            val startStatus = parseNodeStatus(response)
-            if (isUdpPortInUseResponse(response)) {
-                NodeRepository.publishUdpPortInUse(startStatus.detail, response)
-                if (policy.notifyUdpBusy) {
-                    nodeNotificationManager.notifyUdpBusy(startStatus.detail)
-                }
-                shutdownCompleted = true
-                finishService(startId)
-                return
-            }
-            if (startStatus.state !in ACTIVE_NATIVE_STATES) {
-                val errorCode = nativeErrorCode(response)
-                val policyBlocked = errorCode == "NETWORK_POLICY_BLOCKED"
-                val expectedFailure = errorCode == "PORT_IN_USE" ||
-                    isExpectedStartFailure(startStatus.detail)
-                if (shouldOfferCrashReport(
-                        udpPortInUse = false,
-                        policyBlocked = policyBlocked,
-                        userRequestedShutdown = userRequestedShutdown,
-                        expectedFailure = expectedFailure,
-                    )
-                ) {
-                    CrashReportOffer.note(this, startStatus.detail, formatServiceReportLogs())
-                }
-                if (
-                    !policyBlocked &&
-                    !expectedFailure &&
-                    policy.autoRestartOnCrash &&
-                    !userRequestedShutdown &&
-                    crashRestartAttempt < MAX_CRASH_RESTARTS
-                ) {
-                    scheduleCrashRestart()
-                    return
-                }
+        startInProgress = true
+        try {
+            val connectivity = connectivityMonitor.currentSnapshot()
+            if (!policy.networkEligible(connectivity)) {
+                val detail = policy.networkBlockReason(connectivity)
                 if (policy.automatic) {
-                    if (expectedFailure && errorCode != "PORT_IN_USE" && !userRequestedShutdown) {
-                        scheduleGatewayRetry(startStatus.detail)
-                    } else {
-                        publishControllerState(startStatus.detail)
-                    }
+                    publishControllerState(detail)
                 } else {
-                    NodeRepository.publishFailure(startStatus.detail, response)
-                    if (policy.notifyStopped) {
-                        nodeNotificationManager.notifyStopped(startStatus.detail)
-                    }
+                    NodeRepository.publishFailure(detail, "NETWORK_POLICY_BLOCKED: $detail")
+                    logControllerDetail(detail)
                     shutdownCompleted = true
                     finishService(startId)
                 }
                 return
             }
-        }
-        crashRestartAttempt = 0
-        gatewayRetryAttempt = 0
-        gatewayRetryJob?.cancel()
-        gatewayRetryJob = null
-        appInitiatedStop = false
-        beginStatusUpdates()
-        // A start that stays isolated usually means a stale child process
-        // or a NAT mapping that did not survive an interface change.
-        watchdogJob?.cancel()
-        watchdogJob = serviceScope.launch {
-            delay(90_000)
-            val current = NodeRepository.state.value
-            val isolated = current.peers == 0 || isGatewayOnlyHint(current.natHint)
-            if (!userRequestedShutdown &&
-                isolated &&
-                nativeIsActive() &&
-                isolatedRestartAllowed(isolatedRestartAttempt, MAX_ISOLATED_RESTARTS)
-            ) {
-                isolatedRestartAttempt += 1
-                ServiceEventLog.record(
-                    "watchdog restart peers=${current.peers} isolated=$isolated " +
-                        "attempt=$isolatedRestartAttempt",
+            val activeProfile = policy.activeBandwidthProfile(connectivity)
+            val uploadCap = activeProfile.uploadCapBytesPerSec
+            lastAppliedUploadCap = uploadCap
+            hasAppliedUploadCap = true
+            lastTrafficSent = 0L
+            lastTrafficReceived = 0L
+            val startedAt = SystemClock.elapsedRealtime()
+            startedAtElapsedRealtimeMs = startedAt
+            NodeRepository.publishStarting(startedAt, NodeMode.Network)
+            FreenetQuickSettingsTileService.requestUpdate(this)
+            getSharedPreferences(NodeBackup.PREFS, MODE_PRIVATE).edit()
+                .putBoolean("was_active", true)
+                .apply()
+            nodeNotificationManager.update(NodeRepository.state.value)
+            val response = withContext(Dispatchers.IO) {
+                if (BuildConfig.PREBUILT_NODE && NodeBackup.needsBackup(this@NodeService)) {
+                    PrebuiltNodeProcess.killOrphan(this@NodeService)
+                    val backup = NodeBackup.backup(this@NodeService)
+                    NodeBackend.appendInfoLog(
+                        backup?.let { "backup written ${it.name}" } ?: "backup skipped",
+                    )
+                }
+                val configJson = androidNodeConfigJson(
+                    this@NodeService,
+                    connectivity,
+                    policy.networkData,
+                    policy.minConnections,
+                    policy.maxConnections,
+                    policy.udpPortMode,
+                    policy.udpPort,
+                    uploadCapBytesPerSec = uploadCap,
                 )
-                NodeRepository.publishStopping(
-                    if (current.peers == 0) {
-                        "No peers after startup; restarting"
+                NodeBackend.appendInfoLog("NodeService starting network node")
+                val result = NodeBackend.startNetwork(this@NodeService, configJson)
+                NodeBackend.appendInfoLog(
+                    "NodeService start result ok=${result.isSuccess} " +
+                        "message=${result.exceptionOrNull()?.message ?: "none"}",
+                )
+                result.getOrElse {
+                    "Start error: ${it.message ?: "unknown error"}"
+                }
+            }
+            NodeRepository.publishLifecycleResponse(response)
+            if (!responseIsSuccessful(response)) {
+                val startStatus = parseNodeStatus(response)
+                if (isUdpPortInUseResponse(response)) {
+                    NodeRepository.publishUdpPortInUse(startStatus.detail, response)
+                    if (policy.notifyUdpBusy) {
+                        nodeNotificationManager.notifyUdpBusy(startStatus.detail)
+                    }
+                    shutdownCompleted = true
+                    finishService(startId)
+                    return
+                }
+                if (startStatus.state !in ACTIVE_NATIVE_STATES) {
+                    val errorCode = nativeErrorCode(response)
+                    val policyBlocked = errorCode == "NETWORK_POLICY_BLOCKED"
+                    val expectedFailure = errorCode == "PORT_IN_USE" ||
+                        isExpectedStartFailure(startStatus.detail)
+                    if (shouldOfferCrashReport(
+                            udpPortInUse = false,
+                            policyBlocked = policyBlocked,
+                            userRequestedShutdown = userRequestedShutdown,
+                            expectedFailure = expectedFailure,
+                        )
+                    ) {
+                        CrashReportOffer.note(this, startStatus.detail, formatServiceReportLogs())
+                    }
+                    if (
+                        !policyBlocked &&
+                        !expectedFailure &&
+                        policy.autoRestartOnCrash &&
+                        !userRequestedShutdown &&
+                        crashRestartAttempt < MAX_CRASH_RESTARTS
+                    ) {
+                        scheduleCrashRestart()
+                        return
+                    }
+                    if (policy.automatic) {
+                        if (expectedFailure && errorCode != "PORT_IN_USE" && !userRequestedShutdown) {
+                            scheduleGatewayRetry(startStatus.detail)
+                        } else {
+                            publishControllerState(startStatus.detail)
+                        }
+                    } else if (
+                        !userRequestedShutdown &&
+                        shouldRetryManualStartAfterNetworkTransition(
+                            initialConnectivity = connectivity,
+                            currentConnectivity = connectivityMonitor.currentSnapshot(),
+                            expectedFailure = expectedFailure,
+                            errorCode = errorCode,
+                        )
+                    ) {
+                        ServiceEventLog.record("retrying startup after mid-launch network change")
+                        publishControllerState("Network changed during startup; retrying…")
+                        scheduleConnectivityRestart()
                     } else {
-                        "Only gateways after startup; restarting"
-                    },
+                        NodeRepository.publishFailure(startStatus.detail, response)
+                        if (policy.notifyStopped) {
+                            nodeNotificationManager.notifyStopped(startStatus.detail)
+                        }
+                        shutdownCompleted = true
+                        finishService(startId)
+                    }
+                    return
+                }
+            }
+            crashRestartAttempt = 0
+            gatewayRetryAttempt = 0
+            gatewayRetryJob?.cancel()
+            gatewayRetryJob = null
+            appInitiatedStop = false
+            beginStatusUpdates()
+            // If the active interface changed while startup was running (e.g. Wi-Fi -> Cellular
+            // during gateway fetch or process spawn), schedule a clean restart on the new network.
+            val postStartConnectivity = connectivityMonitor.currentSnapshot()
+            if (BuildConfig.PREBUILT_NODE &&
+                !userRequestedShutdown &&
+                shouldRestartForNetworkChange(connectivity, postStartConnectivity, nodeActive = true)
+            ) {
+                ServiceEventLog.record(
+                    "network changed during startup " +
+                        "${connectivity.networkType} -> ${postStartConnectivity.networkType}; scheduling restart",
                 )
+                scheduleConnectivityRestart()
+            } else {
+                val currentJob = coroutineContext[Job]
+                if (connectivityRestartJob !== currentJob) {
+                    connectivityRestartJob?.cancel()
+                    connectivityRestartJob = null
+                }
+            }
+            // A start that stays isolated usually means a stale child process
+            // or a NAT mapping that did not survive an interface change.
+            val currentJob = coroutineContext[Job]
+            if (watchdogJob !== currentJob) {
+                watchdogJob?.cancel()
+            }
+            watchdogJob = serviceScope.launch {
+                delay(90_000)
+                val current = NodeRepository.state.value
+                val isolated = current.peers == 0 || isGatewayOnlyHint(current.natHint)
+                if (!userRequestedShutdown &&
+                    isolated &&
+                    nativeIsActive() &&
+                    isolatedRestartAllowed(isolatedRestartAttempt, MAX_ISOLATED_RESTARTS)
+                ) {
+                    isolatedRestartAttempt += 1
+                    ServiceEventLog.record(
+                        "watchdog restart peers=${current.peers} isolated=$isolated " +
+                            "attempt=$isolatedRestartAttempt",
+                    )
+                    NodeRepository.publishStopping(
+                        if (current.peers == 0) {
+                            "No peers after startup; restarting"
+                        } else {
+                            "Only gateways after startup; restarting"
+                        },
+                    )
+                    lifecycleMutex.withLock {
+                        if (!userRequestedShutdown) {
+                            shutDownNode(
+                                latestStartId,
+                                keepController = true,
+                                waitingDetail = "Restarting after an isolated start",
+                            )
+                            reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                        }
+                    }
+                }
+            }
+        } finally {
+            startInProgress = false
+        }
+    }
+
+    private suspend fun scheduleConnectivityRestart() {
+        val currentJob = coroutineContext[Job]
+        if (connectivityRestartJob !== currentJob) {
+            connectivityRestartJob?.cancel()
+        }
+        connectivityRestartJob = serviceScope.launch {
+            try {
+                delay(CONNECTIVITY_SETTLE_MS)
+                if (connectivityMonitor.currentSnapshot().let { !it.available || !it.validated }) {
+                    delay(CONNECTIVITY_SETTLE_MS)
+                }
                 lifecycleMutex.withLock {
-                    if (!userRequestedShutdown) {
+                    if (userRequestedShutdown) return@withLock
+                    val latest = connectivityMonitor.currentSnapshot()
+                    val policy = NodePolicyRepository.state.value
+                    if (!latest.available || !latest.validated) {
+                        ServiceEventLog.record("network not validated after settle; reconciling policy")
+                        reconcilePolicy(latestStartId, explicitStart = false)
+                        return@withLock
+                    }
+                    if (!policy.networkEligible(latest)) {
+                        ServiceEventLog.record("network ineligible after settle; reconciling policy")
+                        reconcilePolicy(latestStartId, explicitStart = false)
+                        return@withLock
+                    }
+                    ServiceEventLog.record("restarting after a network change (${latest.networkType})")
+                    if (nativeIsActive()) {
                         shutDownNode(
                             latestStartId,
                             keepController = true,
-                            waitingDetail = "Restarting after an isolated start",
+                            waitingDetail = "Restarting after a network change",
                         )
-                        reconcilePolicy(latestStartId, explicitStart = false)
                     }
+                    reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                }
+            } finally {
+                if (connectivityRestartJob === coroutineContext[Job]) {
+                    connectivityRestartJob = null
                 }
             }
         }
@@ -755,47 +845,31 @@ class NodeService : Service() {
         }
         NodeRepository.publishConnectivity(snapshot, response)
         val nodeActive = nativeIsActive()
-        val networkChanged = shouldRestartForNetworkChange(previous, snapshot, nodeActive)
+        val nodeActiveOrStarting = nodeActive || startInProgress || manualSessionActive
+        val networkChanged = shouldRestartForNetworkChange(previous, snapshot, nodeActiveOrStarting)
         ServiceEventLog.record(
             "network ${previous?.networkType}/${previous?.validated}/${previous?.metered} -> " +
                 "${snapshot.networkType}/${snapshot.validated}/${snapshot.metered} " +
-                "active=$nodeActive restart=$networkChanged",
+                "active=$nodeActive starting=$startInProgress restart=$networkChanged",
         )
         if (BuildConfig.PREBUILT_NODE &&
             networkChanged &&
             !userRequestedShutdown
         ) {
-            // The process has no connectivity callback. Wait for the new
-            // network to settle, then restart it on the current interface.
-            connectivityRestartJob?.cancel()
-            connectivityRestartJob = serviceScope.launch {
-                delay(CONNECTIVITY_SETTLE_MS)
-                if (lastConnectivity?.validated != true) {
-                    delay(CONNECTIVITY_SETTLE_MS)
-                }
-                val latest = lastConnectivity
-                if (latest == null || !latest.available || !latest.validated) {
-                    ServiceEventLog.record("network not validated; restart skipped")
-                    lifecycleMutex.withLock {
-                        reconcilePolicy(latestStartId, explicitStart = false)
-                    }
-                    return@launch
-                }
-                ServiceEventLog.record("restarting after a network change")
-                lifecycleMutex.withLock {
-                    if (userRequestedShutdown) return@withLock
-                    if (nativeIsActive()) {
-                        shutDownNode(
-                            latestStartId,
-                            keepController = true,
-                            waitingDetail = "Restarting after a network change",
-                        )
-                    }
-                    reconcilePolicy(latestStartId, explicitStart = false)
-                }
+            val policy = NodePolicyRepository.state.value
+            val handoffInProgress = !snapshot.available || !snapshot.validated
+            if (handoffInProgress || policy.networkEligible(snapshot)) {
+                // The process has no connectivity callback. Wait for the new
+                // network to settle, then restart it on the current interface.
+                scheduleConnectivityRestart()
+            }
+            if (shouldDeferUnvalidatedNetworkDrop(networkChanged, snapshot)) {
+                return
             }
         }
-        lifecycleMutex.withLock { reconcilePolicy(latestStartId, explicitStart = false) }
+        lifecycleMutex.withLock {
+            reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+        }
     }
 
     private data class NotificationKey(
@@ -937,9 +1011,18 @@ class NodeService : Service() {
         getSharedPreferences(NodeBackup.PREFS, MODE_PRIVATE).edit()
             .putBoolean("was_active", false)
             .apply()
-        connectivityRestartJob?.cancel()
-        watchdogJob?.cancel()
-        watchdogJob = null
+        if (!keepController) {
+            manualSessionActive = false
+        }
+        val currentJob = coroutineContext[Job]
+        if (connectivityRestartJob !== currentJob) {
+            connectivityRestartJob?.cancel()
+            connectivityRestartJob = null
+        }
+        if (watchdogJob !== currentJob) {
+            watchdogJob?.cancel()
+            watchdogJob = null
+        }
         statusJob?.cancelAndJoin()
         statusJob = null
         if (!nativeIsActive()) {
@@ -1157,6 +1240,7 @@ class NodeService : Service() {
             Log.i(TAG, "Keeping NodeService for a newer command after startId=$startId")
             return
         }
+        manualSessionActive = false
         Log.i(TAG, "Stopping NodeService after native shutdown startId=$startId")
         if (foregroundStarted) {
             stopForeground(STOP_FOREGROUND_REMOVE)
@@ -1179,7 +1263,7 @@ class NodeService : Service() {
         private const val SHUTDOWN_POLL_INTERVAL_MS = 250L
         private const val STATUS_POLL_INTERVAL_MS = 2_000L
         private const val DASHBOARD_POLL_INTERVAL_MS = 5_000L
-        private const val CONNECTIVITY_SETTLE_MS = 8_000L
+        private const val CONNECTIVITY_SETTLE_MS = 4_000L
         private const val SHUTDOWN_TIMEOUT_MS = 30_000L
         private const val MAX_CRASH_RESTARTS = 5
         private const val MAX_ISOLATED_RESTARTS = 3

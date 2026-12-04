@@ -91,9 +91,44 @@ internal fun shouldRestartForNetworkChange(
     nodeActive: Boolean,
 ): Boolean {
     if (previous == null || !nodeActive) return false
+    val handleChanged = previous.activeNetwork != null &&
+        current.activeNetwork != null &&
+        previous.activeNetwork != current.activeNetwork
     return previous.available != current.available ||
         previous.networkType != current.networkType ||
-        previous.vpn != current.vpn
+        previous.vpn != current.vpn ||
+        handleChanged
+}
+
+/**
+ * During a network handoff (e.g. Wi-Fi → Cellular), Android often emits a brief
+ * unavailable or unvalidated snapshot before the replacement interface comes up.
+ * Deferring immediate policy teardown gives the settle timer a chance to observe
+ * the replacement network instead of killing an in-progress launch.
+ */
+internal fun shouldDeferUnvalidatedNetworkDrop(
+    networkChanged: Boolean,
+    current: ConnectivitySnapshot,
+): Boolean = networkChanged && (!current.available || !current.validated)
+
+/**
+ * In Manual mode, if startup fails transiently (e.g. gateway/DNS fetch error)
+ * right as connectivity drops or switches interface mid-launch, retry once the
+ * new network settles rather than abandoning the user's explicit Start request.
+ */
+internal fun shouldRetryManualStartAfterNetworkTransition(
+    initialConnectivity: ConnectivitySnapshot,
+    currentConnectivity: ConnectivitySnapshot,
+    expectedFailure: Boolean,
+    errorCode: String?,
+): Boolean {
+    if (!expectedFailure || errorCode == "PORT_IN_USE") return false
+    if (!currentConnectivity.available || !currentConnectivity.validated) return true
+    return shouldRestartForNetworkChange(
+        previous = initialConnectivity,
+        current = currentConnectivity,
+        nodeActive = true,
+    )
 }
 
 internal fun isolatedRestartAllowed(attempt: Int, maxAttempts: Int): Boolean =

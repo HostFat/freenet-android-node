@@ -65,9 +65,92 @@ class ConnectionLimitsTest {
         )
         val meteredOnly = wifi.copy(metered = true)
         assertEquals(true, shouldRestartForNetworkChange(wifi, cellular, nodeActive = true))
+        assertEquals(
+            true,
+            shouldRestartForNetworkChange(wifi, wifi.copy(activeNetwork = "wifi-2"), nodeActive = true),
+        )
         assertEquals(false, shouldRestartForNetworkChange(wifi, meteredOnly, nodeActive = true))
         assertEquals(false, shouldRestartForNetworkChange(wifi, cellular, nodeActive = false))
         assertEquals(false, shouldRestartForNetworkChange(null, wifi, nodeActive = true))
+    }
+
+    @Test
+    fun networkHandoffHelpersDeferUnvalidatedDropAndRetryManualStartupOnSwitch() {
+        val wifi = ConnectivitySnapshot(
+            available = true,
+            validated = true,
+            wifi = true,
+            metered = false,
+            vpn = false,
+            networkType = "Wi-Fi",
+            activeNetwork = "wifi-1",
+        )
+        val offline = ConnectivitySnapshot.unavailable()
+        val unvalidatedCellular = wifi.copy(
+            wifi = false,
+            metered = true,
+            validated = false,
+            networkType = "Cellular",
+            activeNetwork = "cell-1",
+        )
+        val validatedCellular = unvalidatedCellular.copy(validated = true)
+
+        assertEquals(true, shouldDeferUnvalidatedNetworkDrop(networkChanged = true, current = offline))
+        assertEquals(
+            true,
+            shouldDeferUnvalidatedNetworkDrop(networkChanged = true, current = unvalidatedCellular),
+        )
+        assertEquals(
+            false,
+            shouldDeferUnvalidatedNetworkDrop(networkChanged = true, current = validatedCellular),
+        )
+        assertEquals(false, shouldDeferUnvalidatedNetworkDrop(networkChanged = false, current = offline))
+
+        assertEquals(
+            true,
+            shouldRetryManualStartAfterNetworkTransition(
+                initialConnectivity = wifi,
+                currentConnectivity = validatedCellular,
+                expectedFailure = true,
+                errorCode = null,
+            ),
+        )
+        assertEquals(
+            true,
+            shouldRetryManualStartAfterNetworkTransition(
+                initialConnectivity = wifi,
+                currentConnectivity = offline,
+                expectedFailure = true,
+                errorCode = null,
+            ),
+        )
+        assertEquals(
+            false,
+            shouldRetryManualStartAfterNetworkTransition(
+                initialConnectivity = wifi,
+                currentConnectivity = wifi,
+                expectedFailure = true,
+                errorCode = null,
+            ),
+        )
+        assertEquals(
+            false,
+            shouldRetryManualStartAfterNetworkTransition(
+                initialConnectivity = wifi,
+                currentConnectivity = validatedCellular,
+                expectedFailure = true,
+                errorCode = "PORT_IN_USE",
+            ),
+        )
+        assertEquals(
+            false,
+            shouldRetryManualStartAfterNetworkTransition(
+                initialConnectivity = wifi,
+                currentConnectivity = validatedCellular,
+                expectedFailure = false,
+                errorCode = null,
+            ),
+        )
     }
 
     @Test
