@@ -65,6 +65,11 @@ internal object FreenetSites {
             "http://127.0.0.1:7509/v1/contract/web/9ji1n5Pnuhje4k4GtsyW33tMp4CGGkhLAM6KCPCAQVrY/",
             true,
         ),
+        FreenetSite(
+            "Fora",
+            "http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/",
+            true,
+        ),
     )
 
     internal fun parseOpenWith(raw: String?): OpenWith =

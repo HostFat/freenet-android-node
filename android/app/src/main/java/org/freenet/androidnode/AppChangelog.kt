@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Fixed gateway startup failures on slow or changing mobile networks (better fallback to saved gateways plus automatic retry), and stopping the node manually now preserves Always / Schedule / Charging until you tap Start again."
+        "Added Fora to the default Freenet Sites list."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
