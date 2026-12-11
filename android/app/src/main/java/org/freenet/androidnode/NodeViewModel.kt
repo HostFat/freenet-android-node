@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,8 +57,18 @@ class NodeViewModel(application: Application) : AndroidViewModel(application) {
 
     fun resetNode() {
         viewModelScope.launch {
+            val app = getApplication<Application>()
+            val current = NodeRepository.state.value
+            val nativeActive = withContext(Dispatchers.IO) { NodeBackend.isActive() }
+            if (canStopIdleControllerForReset(current.serviceActive, current.state, nativeActive)) {
+                NodeRepository.stop(app)
+                repeat(30) {
+                    if (!NodeRepository.state.value.serviceActive) return@repeat
+                    delay(100)
+                }
+            }
             val result = withContext(Dispatchers.IO) {
-                NodeReset.resetRuntimeData(getApplication())
+                NodeReset.resetRuntimeData(app)
             }
             mutableResetMessage.value = result
         }

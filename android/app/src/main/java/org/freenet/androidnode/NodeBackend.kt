@@ -118,6 +118,9 @@ internal object NodeBackend {
         }
     }
 
+    fun isWebsocketPortBusy(): Boolean =
+        if (prebuilt) PrebuiltNodeProcess.isWebsocketPortBusy() else false
+
     fun isAvailable(): Boolean = if (prebuilt) true else NativeBridge.isLoaded
 
     fun isActive(): Boolean = if (prebuilt) {

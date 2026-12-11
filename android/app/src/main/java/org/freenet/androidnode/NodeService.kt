@@ -11,6 +11,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
 import android.util.Log
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.coroutineContext
 import kotlin.jvm.Volatile
 import kotlinx.coroutines.CoroutineScope
@@ -60,6 +61,7 @@ class NodeService : Service() {
     private var isolatedRestartAttempt = 0
     private var foregroundStarted = false
     private var shutdownCompleted = false
+    private var serviceInstanceId = 0L
     @Volatile
     private var startedAtElapsedRealtimeMs: Long? = null
     private var latestStartId = 0
@@ -136,7 +138,8 @@ class NodeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        Log.i(TAG, "NodeService created")
+        serviceInstanceId = activeServiceInstance.incrementAndGet()
+        Log.i(TAG, "NodeService created instance=$serviceInstanceId")
         NodePolicyRepository.initialize(this)
         nodeNotificationManager = NodeNotificationManager(this)
         nodeNotificationManager.ensureChannel()
@@ -328,13 +331,18 @@ class NodeService : Service() {
         lastTrafficReceived = 0L
         DataUsageRepository.flush(this)
         statusJob?.cancel()
-        if (!shutdownCompleted) {
+        val dyingInstanceId = serviceInstanceId
+        if (!shutdownCompleted && activeServiceInstance.get() == dyingInstanceId) {
             // The backend stop call blocks. Keep it off the main thread so a
-            // wedged node cannot turn service destruction into an ANR.
+            // wedged node cannot turn service destruction into an ANR, and guard
+            // with the service instance id so a newer NodeService cannot be
+            // stopped or overwritten by a stale shutdown thread.
             Thread({
+                if (activeServiceInstance.get() != dyingInstanceId) return@Thread
                 val response = NodeBackend.stop().getOrElse {
                     "Service stop error: ${it.message ?: "unknown error"}"
                 }
+                if (activeServiceInstance.get() != dyingInstanceId) return@Thread
                 NodeRepository.publishLifecycleResponse(response)
                 val status = runCatching {
                     parseNodeStatus(
@@ -343,6 +351,7 @@ class NodeService : Service() {
                 }.getOrElse {
                     NodeStatusSnapshot(NodePhase.Failed, response, 0, null)
                 }
+                if (activeServiceInstance.get() != dyingInstanceId) return@Thread
                 NodeRepository.publishUnexpectedServiceDestruction(status)
             }, "freenet-service-shutdown").start()
         }
@@ -650,13 +659,13 @@ class NodeService : Service() {
                 )
                 NodeBackend.appendInfoLog("NodeService starting network node")
                 val result = NodeBackend.startNetwork(this@NodeService, configJson)
-                NodeBackend.appendInfoLog(
-                    "NodeService start result ok=${result.isSuccess} " +
-                        "message=${result.exceptionOrNull()?.message ?: "none"}",
-                )
-                result.getOrElse {
+                val raw = result.getOrElse {
                     "Start error: ${it.message ?: "unknown error"}"
                 }
+                val startOk = result.isSuccess && responseIsSuccessful(raw)
+                val failureNote = nativeErrorCode(raw) ?: result.exceptionOrNull()?.message ?: "none"
+                NodeBackend.appendInfoLog("NodeService start result ok=$startOk error=$failureNote")
+                raw
             }
             NodeRepository.publishLifecycleResponse(response)
             if (!responseIsSuccessful(response)) {
@@ -695,7 +704,7 @@ class NodeService : Service() {
                         return
                     }
                     if (policy.automatic) {
-                        if (expectedFailure && errorCode != "PORT_IN_USE" && !userRequestedShutdown) {
+                        if (shouldScheduleAutomaticRetry(expectedFailure, userRequestedShutdown)) {
                             scheduleGatewayRetry(startStatus.detail)
                         } else {
                             publishControllerState(startStatus.detail)
@@ -858,12 +867,25 @@ class NodeService : Service() {
         ) {
             val policy = NodePolicyRepository.state.value
             val handoffInProgress = !snapshot.available || !snapshot.validated
-            if (handoffInProgress || policy.networkEligible(snapshot)) {
+            val policyEligible = policy.networkEligible(snapshot)
+            var scheduledRestart = false
+            if (handoffInProgress || policyEligible) {
                 // The process has no connectivity callback. Wait for the new
                 // network to settle, then restart it on the current interface.
                 scheduleConnectivityRestart()
+                scheduledRestart = true
+            } else {
+                connectivityRestartJob?.cancel()
+                connectivityRestartJob = null
             }
-            if (shouldDeferUnvalidatedNetworkDrop(networkChanged, snapshot)) {
+            if (
+                shouldSkipImmediateReconcileAfterConnectivityRestart(
+                    scheduledRestart = scheduledRestart,
+                    networkChanged = networkChanged,
+                    current = snapshot,
+                    policyEligible = policyEligible,
+                )
+            ) {
                 return
             }
         }
@@ -1276,6 +1298,7 @@ class NodeService : Service() {
             300_000L,
         )
         private const val TAG = "FreenetNodeService"
+        private val activeServiceInstance = AtomicLong(0L)
         private val ACTIVE_NATIVE_STATES = setOf(
             NodePhase.Starting,
             NodePhase.RunningLocal,

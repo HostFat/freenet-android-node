@@ -11,6 +11,7 @@ internal fun nodeRuntimeResetPaths(filesDir: File, cacheDir: File): List<File> =
             File(filesDir, "freenet/prebuilt/data/db"),
             File(filesDir, "freenet/prebuilt/data/_EVENT_LOG"),
             File(cacheDir, "wasmtime"),
+            File(cacheDir, "freenet"),
         )
     } else {
         listOf(
@@ -28,6 +29,17 @@ internal fun canResetNode(serviceActive: Boolean, nativeState: NodePhase?): Bool
     return true
 }
 
+/**
+ * When the foreground controller service is only parked in Waiting/Paused with
+ * no live node process, Reset can safely stop the controller automatically
+ * before clearing runtime data.
+ */
+internal fun canStopIdleControllerForReset(
+    serviceActive: Boolean,
+    uiPhase: NodePhase,
+    nativeActive: Boolean,
+): Boolean = serviceActive && !uiPhase.isLive && !nativeActive
+
 internal object NodeReset {
     fun resetRuntimeData(context: Context): String {
         val app = context.applicationContext
@@ -41,6 +53,9 @@ internal object NodeReset {
             return "Stop the node before resetting it."
         }
         NodeBackend.killOrphan(app)
+        if (NodeBackend.isActive() || NodeBackend.isWebsocketPortBusy()) {
+            return "Port 7509 is still in use. Wait for the node to stop and retry."
+        }
         for (path in nodeRuntimeResetPaths(app.filesDir, app.cacheDir)) {
             if (path.exists()) {
                 path.deleteRecursively()

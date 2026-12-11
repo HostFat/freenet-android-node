@@ -725,6 +725,7 @@ private fun NodeScreen(
                                 onUseSavedUdp = { applyUdpFallback(UdpPortMode.Saved) },
                                 onUseRandomUdp = { applyUdpFallback(UdpPortMode.Random) },
                                 onReset = { pendingReset = true },
+                                resetMessage = resetMessage,
                                 canRestoreBackup = !nodeState.serviceActive,
                                 autoRestartOnCrash = policyState.autoRestartOnCrash,
                                 onAutoRestartOnCrash = nodeViewModel::setAutoRestartOnCrash,

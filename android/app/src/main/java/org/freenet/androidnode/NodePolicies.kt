@@ -112,6 +112,30 @@ internal fun shouldDeferUnvalidatedNetworkDrop(
 ): Boolean = networkChanged && (!current.available || !current.validated)
 
 /**
+ * When a prebuilt connectivity restart has been scheduled for a network switch,
+ * skip an immediate policy reconcile if the new interface is eligible (or still
+ * settling) so the settle timer performs a single clean stop/start instead of
+ * triggering a back-to-back double restart.
+ */
+internal fun shouldSkipImmediateReconcileAfterConnectivityRestart(
+    scheduledRestart: Boolean,
+    networkChanged: Boolean,
+    current: ConnectivitySnapshot,
+    policyEligible: Boolean,
+): Boolean =
+    scheduledRestart && (shouldDeferUnvalidatedNetworkDrop(networkChanged, current) || policyEligible)
+
+/**
+ * In automatic mode, retry expected startup failures (including a transient
+ * PORT_IN_USE from a slow shutdown) with backoff instead of leaving the
+ * controller stuck in Waiting forever.
+ */
+internal fun shouldScheduleAutomaticRetry(
+    expectedFailure: Boolean,
+    userRequestedShutdown: Boolean,
+): Boolean = expectedFailure && !userRequestedShutdown
+
+/**
  * In Manual mode, if startup fails transiently (e.g. gateway/DNS fetch error)
  * right as connectivity drops or switches interface mid-launch, retry once the
  * new network settles rather than abandoning the user's explicit Start request.

@@ -21,6 +21,12 @@ internal object PrebuiltNodeProcess {
     private const val TAG = "PrebuiltNode"
     private const val STARTUP_GRACE_MS = 8_000L
     private const val STOP_TIMEOUT_SECONDS = 4L
+    private const val FORCE_KILL_WAIT_MS = 3_000L
+    private const val PORT_RELEASE_WAIT_MS = 3_000L
+    private const val PORT_POLL_INTERVAL_MS = 100L
+    private const val DEFAULT_WEBSOCKET_PORT = 7509
+    private const val SIGNAL_TERM = 15
+    private const val SIGNAL_KILL = 9
     private const val RECENT_LINES = 200
     private const val MAX_LOG_BYTES = 2L * 1024 * 1024
     private const val MAX_TAIL_BYTES = 64 * 1024
@@ -33,12 +39,15 @@ internal object PrebuiltNodeProcess {
     private val GATEWAY_KEY = Regex("""public[_-]key\s*=\s*"[^"]+"""")
 
     private val lock = Any()
+    private val processLock = Any()
     private val logLock = Any()
+    private val lifecycleGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var process: Process? = null
     private var logFile: File? = null
     private var logWriter: BufferedWriter? = null
     private var logBytesWritten: Long = 0L
     private var udpPort: Int? = null
+    private var websocketPort: Int = DEFAULT_WEBSOCKET_PORT
     private var startedAtElapsed = 0L
     private var completedStartCycles = 0L
     private var cycleCountedForCurrent = false
@@ -48,13 +57,12 @@ internal object PrebuiltNodeProcess {
     private val recentLines = ArrayDeque<String>()
     @Volatile
     private var stopRequested = false
+    @Volatile
+    private var activeDownloadThread: Thread? = null
 
     fun start(context: Context, configJson: String): Result<String> = runCatching {
         appendInfoLog("start requested (network)")
-        stop()
-        val pidFile = File(context.filesDir, "freenet/prebuilt/node.pid")
-        killOrphan(pidFile)
-        stopRequested = false
+        val myGen = lifecycleGen.incrementAndGet()
         val config = JSONObject(configJson)
         val binary = File(context.applicationInfo.nativeLibraryDir, "libfreenet.so")
         require(binary.isFile) {
@@ -64,11 +72,12 @@ internal object PrebuiltNodeProcess {
         appendInfoLog("binary=${binary.absolutePath} exists=${binary.isFile}")
 
         val root = File(context.filesDir, "freenet/prebuilt").apply { mkdirs() }
-        synchronized(lock) { this.pidFile = pidFile }
+        val pidFile = File(root, "node.pid")
         val configDir = File(root, "config").apply { mkdirs() }
         val dataDir = File(root, "data").apply { mkdirs() }
         val logDir = File(root, "logs").apply { mkdirs() }
         val nodeLog = File(logDir, "node-process.log")
+        val websocketPort = config.optInt("websocketPort", DEFAULT_WEBSOCKET_PORT)
         synchronized(logLock) {
             closeLogWriterLocked()
             logFile = nodeLog
@@ -81,8 +90,25 @@ internal object PrebuiltNodeProcess {
             "dirs config=${configDir.isDirectory} data=${dataDir.isDirectory} " +
                 "logs=${logDir.isDirectory}",
         )
-        val websocketPort = config.optInt("websocketPort", 7509)
-        if (portIsListening(websocketPort)) {
+
+        val portBlocked = synchronized(processLock) {
+            if (lifecycleGen.get() != myGen) {
+                return@runCatching successEnvelope("Stopped", "Start superseded before process launch")
+            }
+            synchronized(lock) {
+                this.pidFile = pidFile
+                this.websocketPort = websocketPort
+            }
+            stopRequested = true
+            stopLocked(waitForPort = true)
+            killOrphanLocked(pidFile)
+            if (lifecycleGen.get() != myGen) {
+                return@runCatching successEnvelope("Stopped", "Start superseded before process launch")
+            }
+            stopRequested = false
+            !ensureWebsocketPortFreeLocked(websocketPort)
+        }
+        if (portBlocked) {
             val detail = "Port $websocketPort is already in use. Another Freenet node, " +
                 "possibly another app, is running. Close it and retry."
             synchronized(lock) { lastDetail = detail }
@@ -194,7 +220,24 @@ internal object PrebuiltNodeProcess {
             isDaemon = true
             start()
         }
-        downloader.join(25_000)
+        activeDownloadThread = downloader
+        try {
+            try {
+                downloader.join(25_000)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+        } finally {
+            if (activeDownloadThread === downloader) {
+                activeDownloadThread = null
+            }
+        }
+        if (stopRequested || lifecycleGen.get() != myGen) {
+            downloader.interrupt()
+            telemetryThread.interrupt()
+            appendInfoLog("start cancelled while preparing gateways")
+            return@runCatching successEnvelope("Stopped", "Start cancelled before process launch")
+        }
         if (downloader.isAlive) {
             appendInfoLog("gateway download timed out; checking saved copy")
             downloader.interrupt()
@@ -274,14 +317,28 @@ internal object PrebuiltNodeProcess {
         }
 
         appendInfoLog("starting process: ${arguments.joinToString(" ")}")
-        val started = builder.start()
-        synchronized(lock) {
-            process = started
-            udpPort = effectiveUdpPort
-            startedAtElapsed = SystemClock.elapsedRealtime()
-            cycleCountedForCurrent = false
-            lastExitCode = null
-            lastDetail = "Prebuilt Freenet process started"
+        val started = synchronized(processLock) {
+            if (stopRequested || lifecycleGen.get() != myGen) {
+                appendInfoLog("start cancelled before spawning process")
+                return@runCatching successEnvelope("Stopped", "Start cancelled before process launch")
+            }
+            if (!ensureWebsocketPortFreeLocked(websocketPort)) {
+                val detail = "Port $websocketPort is already in use. Another Freenet node, " +
+                    "possibly another app, is running. Close it and retry."
+                synchronized(lock) { lastDetail = detail }
+                ServiceEventLog.record("start blocked: port $websocketPort in use")
+                return@runCatching errorEnvelope(detail, code = "PORT_IN_USE")
+            }
+            val spawned = builder.start()
+            synchronized(lock) {
+                process = spawned
+                udpPort = effectiveUdpPort
+                startedAtElapsed = SystemClock.elapsedRealtime()
+                cycleCountedForCurrent = false
+                lastExitCode = null
+                lastDetail = "Prebuilt Freenet process started"
+            }
+            spawned
         }
         readerThread(started)
         exitThread(started)
@@ -291,21 +348,75 @@ internal object PrebuiltNodeProcess {
 
     fun stop(): Result<String> = runCatching {
         stopRequested = true
+        lifecycleGen.incrementAndGet()
+        activeDownloadThread?.interrupt()
+        synchronized(processLock) {
+            stopLocked(waitForPort = true)
+        }
+    }
+
+    private fun stopLocked(waitForPort: Boolean): String {
         val current = synchronized(lock) { process }
+        val currentPidFile = synchronized(lock) { pidFile }
+        val wsPort = synchronized(lock) { websocketPort }
         if (current == null || !current.isAlive) {
+            if (currentPidFile != null && currentPidFile.isFile) {
+                killOrphanLocked(currentPidFile)
+            }
+            if (waitForPort && portIsListening(wsPort)) {
+                ensureWebsocketPortFreeLocked(wsPort)
+            }
             synchronized(lock) {
                 process = null
                 lastExitCode = null
                 lastDetail = "Prebuilt Freenet process is not running"
-                pidFile?.delete()
+                if (currentPidFile != null && !hasAlivePidInFile(currentPidFile)) {
+                    currentPidFile.delete()
+                }
             }
             synchronized(logLock) { flushLogWriterLocked() }
-            return@runCatching successEnvelope("Stopped", "Prebuilt Freenet process was already stopped")
+            return successEnvelope("Stopped", "Prebuilt Freenet process was already stopped")
         }
-        current.destroy()
-        if (!current.waitFor(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-            current.destroyForcibly()
-            current.waitFor(2, TimeUnit.SECONDS)
+
+        val initialPid = readPidFromFile(currentPidFile) ?: extractProcessPid(current)
+        if (initialPid != null && initialPid != android.os.Process.myPid()) {
+            runCatching { android.os.Process.sendSignal(initialPid, SIGNAL_TERM) }
+        }
+        runCatching { current.destroy() }
+        if (!waitForProcessExit(current, STOP_TIMEOUT_SECONDS * 1_000L)) {
+            val killPid = readPidFromFile(currentPidFile)
+                ?: initialPid
+                ?: extractProcessPid(current)
+            appendInfoLog(
+                "graceful stop timed out after ${STOP_TIMEOUT_SECONDS}s; " +
+                    "sending SIGKILL pid=${killPid ?: "unknown"}",
+            )
+            if (killPid != null && killPid > 0 && killPid != android.os.Process.myPid()) {
+                val expectedChildPid = extractProcessPid(current)
+                if (isOwnedFreenetPid(killPid) || killPid == expectedChildPid) {
+                    runCatching { android.os.Process.sendSignal(killPid, SIGNAL_KILL) }
+                }
+            }
+            runCatching { current.destroyForcibly() }
+            waitForProcessExit(current, FORCE_KILL_WAIT_MS)
+            if (killPid != null && killPid > 0) {
+                waitForPidExit(killPid, FORCE_KILL_WAIT_MS)
+            }
+        }
+
+        val stillAlive = current.isAlive || (currentPidFile != null && hasAlivePidInFile(currentPidFile))
+        if (stillAlive) {
+            val detail = "Timed out stopping Freenet process"
+            appendInfoLog(detail)
+            synchronized(lock) {
+                lastDetail = detail
+            }
+            synchronized(logLock) { flushLogWriterLocked() }
+            return errorEnvelope(detail, code = "STOP_TIMEOUT")
+        }
+
+        if (waitForPort && portIsListening(wsPort)) {
+            ensureWebsocketPortFreeLocked(wsPort)
         }
         synchronized(lock) {
             if (process === current) {
@@ -313,10 +424,10 @@ internal object PrebuiltNodeProcess {
             }
             lastExitCode = null
             lastDetail = "Prebuilt Freenet process stopped"
-            pidFile?.delete()
+            currentPidFile?.delete()
         }
         synchronized(logLock) { flushLogWriterLocked() }
-        successEnvelope("Stopped", "Prebuilt Freenet process stopped")
+        return successEnvelope("Stopped", "Prebuilt Freenet process stopped")
     }
 
     fun status(): Result<String> = runCatching {
@@ -639,37 +750,169 @@ internal object PrebuiltNodeProcess {
         appendLine("wasmtime_cache_dir = \"${wasmtimeDir.absolutePath}\"")
     }
 
-    fun killOrphan(context: Context) {
-        killOrphan(File(context.filesDir, "freenet/prebuilt/node.pid"))
-    }
+    fun isWebsocketPortBusy(port: Int = synchronized(lock) { websocketPort }): Boolean =
+        portIsListening(port)
 
-    private fun killOrphan(pidFile: File) {
-        if (!pidFile.isFile) return
-        val pid = runCatching { pidFile.readText().trim().toInt() }.getOrNull()
-        pidFile.delete()
-        if (pid == null || pid <= 0 || pid == android.os.Process.myPid()) return
-        val entry = File("/proc/$pid")
-        if (!entry.exists()) return
-        val cmdline = runCatching {
-            File(entry, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
-        }.getOrDefault("")
-        if (!isFreenetProcessCmdline(cmdline)) {
-            appendInfoLog("ignoring stale pid=$pid (not freenet: ${cmdline.take(80)})")
-            return
-        }
-        appendInfoLog("terminating orphan node pid=$pid")
-        runCatching { android.os.Process.sendSignal(pid, 15) }
-        Thread.sleep(2_000)
-        if (entry.exists()) {
-            val stillFreenet = runCatching {
-                File(entry, "cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
-            }.getOrDefault("")
-            if (isFreenetProcessCmdline(stillFreenet)) {
-                runCatching { android.os.Process.sendSignal(pid, 9) }
-                Thread.sleep(500)
+    fun killOrphan(context: Context) {
+        synchronized(processLock) {
+            val file = File(context.filesDir, "freenet/prebuilt/node.pid")
+            killOrphanLocked(file)
+            val wsPort = synchronized(lock) { websocketPort }
+            if (portIsListening(wsPort)) {
+                ensureWebsocketPortFreeLocked(wsPort)
+            } else {
+                killOrphanFreenetProcessesInProc()
             }
         }
     }
+
+    private fun killOrphanLocked(pidFile: File) {
+        if (!pidFile.isFile) return
+        val pid = readPidFromFile(pidFile)
+        if (pid == null || pid <= 0 || pid == android.os.Process.myPid()) {
+            pidFile.delete()
+            return
+        }
+        if (!isPidAlive(pid)) {
+            pidFile.delete()
+            return
+        }
+        val cmdline = readProcCmdline(pid)
+        if (!isFreenetProcessCmdline(cmdline)) {
+            appendInfoLog("ignoring stale pid=$pid (not freenet: ${cmdline.take(80)})")
+            pidFile.delete()
+            return
+        }
+        appendInfoLog("terminating orphan node pid=$pid")
+        val exited = terminatePid(pid, graceMs = 2_000L, forceWaitMs = FORCE_KILL_WAIT_MS)
+        if (exited) {
+            pidFile.delete()
+        } else {
+            appendInfoLog("orphan node pid=$pid did not exit after SIGKILL")
+        }
+    }
+
+    private fun ensureWebsocketPortFreeLocked(port: Int): Boolean {
+        if (!portIsListening(port)) return true
+        if (waitForPortRelease(port, 1_500L)) return true
+        val killed = killOrphanFreenetProcessesInProc()
+        if (killed > 0) {
+            appendInfoLog("terminated $killed orphaned libfreenet.so process(es) holding port $port")
+            return waitForPortRelease(port, PORT_RELEASE_WAIT_MS)
+        }
+        return !portIsListening(port)
+    }
+
+    private fun killOrphanFreenetProcessesInProc(): Int {
+        val procRoot = File("/proc")
+        val entries = procRoot.listFiles() ?: return 0
+        val myPid = android.os.Process.myPid()
+        val myUid = android.os.Process.myUid()
+        val activeProcessPid = synchronized(lock) {
+            process?.takeIf { it.isAlive }?.let(::extractProcessPid)
+        }
+        var killed = 0
+        for (entry in entries) {
+            val pid = entry.name.toIntOrNull() ?: continue
+            if (pid <= 0 || pid == myPid || pid == activeProcessPid) continue
+            if (!isOwnedFreenetPid(pid, myUid)) continue
+            appendInfoLog("found surviving libfreenet.so process pid=$pid; terminating")
+            if (terminatePid(pid, graceMs = 2_000L, forceWaitMs = FORCE_KILL_WAIT_MS)) {
+                killed += 1
+            }
+        }
+        return killed
+    }
+
+    private fun terminatePid(pid: Int, graceMs: Long, forceWaitMs: Long): Boolean {
+        runCatching { android.os.Process.sendSignal(pid, SIGNAL_TERM) }
+        if (waitForPidExit(pid, graceMs)) return true
+        if (isOwnedFreenetPid(pid)) {
+            runCatching { android.os.Process.sendSignal(pid, SIGNAL_KILL) }
+        }
+        return waitForPidExit(pid, forceWaitMs)
+    }
+
+    private fun waitForProcessExit(proc: Process, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (proc.isAlive) {
+            val remaining = deadline - SystemClock.elapsedRealtime()
+            if (remaining <= 0L) return !proc.isAlive
+            val exited = runCatching {
+                proc.waitFor(remaining.coerceAtMost(250L), TimeUnit.MILLISECONDS)
+            }.getOrDefault(!proc.isAlive)
+            if (exited || !proc.isAlive) return true
+        }
+        return true
+    }
+
+    private fun waitForPidExit(pid: Int, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (isPidAlive(pid)) {
+            if (SystemClock.elapsedRealtime() >= deadline) return false
+            runCatching { Thread.sleep(PORT_POLL_INTERVAL_MS) }
+        }
+        return true
+    }
+
+    private fun waitForPortRelease(port: Int, timeoutMs: Long): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (portIsListening(port)) {
+            if (SystemClock.elapsedRealtime() >= deadline) return false
+            runCatching { Thread.sleep(PORT_POLL_INTERVAL_MS) }
+        }
+        return true
+    }
+
+    private fun readPidFromFile(file: File?): Int? {
+        if (file == null || !file.isFile) return null
+        return runCatching { parsePidText(file.readText()) }.getOrNull()
+    }
+
+    private fun hasAlivePidInFile(file: File): Boolean {
+        val pid = readPidFromFile(file) ?: return false
+        return pid != android.os.Process.myPid() && isOwnedFreenetPid(pid)
+    }
+
+    private fun extractProcessPid(proc: Process): Int? = runCatching {
+        val field = proc.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(proc) as? Number)?.toInt()?.takeIf { it > 0 }
+    }.getOrNull()
+
+    private fun readProcCmdline(pid: Int): String = runCatching {
+        File("/proc/$pid/cmdline").readBytes().toString(Charsets.UTF_8).replace('\u0000', ' ')
+    }.getOrDefault("")
+
+    private fun readProcStatus(pid: Int): String? = runCatching {
+        File("/proc/$pid/status").readText()
+    }.getOrNull()
+
+    private fun isPidAlive(pid: Int): Boolean {
+        val entry = File("/proc/$pid")
+        if (!entry.exists()) return false
+        val state = readProcStatus(pid)?.let(::parseProcState)
+        return state != 'Z' && state != 'X'
+    }
+
+    private fun isOwnedFreenetPid(
+        pid: Int,
+        myUid: Int = android.os.Process.myUid(),
+    ): Boolean {
+        if (!isPidAlive(pid)) return false
+        if (!isFreenetProcessCmdline(readProcCmdline(pid))) return false
+        val uid = readProcStatus(pid)?.let(::parseUidFromProcStatus)
+        return uid == null || uid == myUid
+    }
+
+    internal fun parsePidText(text: String?): Int? =
+        text?.trim()?.toIntOrNull()?.takeIf { it > 0 }
+
+    internal fun parseUidFromProcStatus(statusText: String): Int? =
+        Regex("""(?m)^Uid:\s*(\d+)""").find(statusText)?.groupValues?.get(1)?.toIntOrNull()
+
+    internal fun parseProcState(statusText: String): Char? =
+        Regex("""(?m)^State:\s*([A-Za-z])""").find(statusText)?.groupValues?.get(1)?.firstOrNull()
 
     internal fun isFreenetProcessCmdline(cmdline: String): Boolean =
         cmdline.contains("libfreenet.so")

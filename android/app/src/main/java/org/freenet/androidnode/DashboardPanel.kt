@@ -21,7 +21,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -31,14 +33,31 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.delay
 import java.io.ByteArrayInputStream
+
+internal fun dashboardReloadKey(
+    mode: NodeMode,
+    completedStartCycles: Long,
+    startedAtElapsedRealtimeMs: Long?,
+): String = "$mode:$completedStartCycles:${startedAtElapsedRealtimeMs ?: 0L}"
+
+internal fun dashboardAutoRetryDelayMs(attempt: Int): Long? =
+    DASHBOARD_AUTO_RETRY_BACKOFF_MS.getOrNull(attempt)
 
 @Composable
 internal fun DashboardPanel(state: NodeUiState, modifier: Modifier = Modifier) {
     val running = state.state.isRunning
     if (running) {
         CoreDashboardWebView(
-            reloadKey = "${state.mode}:${state.completedStartCycles}",
+            reloadKey = dashboardReloadKey(
+                mode = state.mode,
+                completedStartCycles = state.completedStartCycles,
+                startedAtElapsedRealtimeMs = state.startedAtElapsedRealtimeMs,
+            ),
             modifier = modifier,
         )
     } else {
@@ -70,8 +89,10 @@ internal fun DashboardPanel(state: NodeUiState, modifier: Modifier = Modifier) {
 @Composable
 private fun CoreDashboardWebView(reloadKey: String, modifier: Modifier = Modifier) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var loading by remember(reloadKey) { mutableStateOf(true) }
     var error by remember(reloadKey) { mutableStateOf<String?>(null) }
+    var retryAttempt by remember(reloadKey) { mutableIntStateOf(0) }
     val webView = remember(reloadKey) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
@@ -92,6 +113,7 @@ private fun CoreDashboardWebView(reloadKey: String, modifier: Modifier = Modifie
                 onReady = {
                     loading = false
                     error = null
+                    retryAttempt = 0
                 },
                 onError = {
                     loading = false
@@ -99,6 +121,31 @@ private fun CoreDashboardWebView(reloadKey: String, modifier: Modifier = Modifie
                 },
             )
             loadUrl(DASHBOARD_URL)
+        }
+    }
+
+    LaunchedEffect(reloadKey, error, retryAttempt) {
+        if (error == null) return@LaunchedEffect
+        val delayMs = dashboardAutoRetryDelayMs(retryAttempt) ?: return@LaunchedEffect
+        delay(delayMs)
+        retryAttempt += 1
+        loading = true
+        error = null
+        webView.loadUrl(DASHBOARD_URL)
+    }
+
+    DisposableEffect(lifecycleOwner, webView) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME && error != null) {
+                retryAttempt = 0
+                loading = true
+                error = null
+                webView.loadUrl(DASHBOARD_URL)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -131,9 +178,10 @@ private fun CoreDashboardWebView(reloadKey: String, modifier: Modifier = Modifie
                 Text(message, style = MaterialTheme.typography.bodySmall)
                 Button(
                     onClick = {
+                        retryAttempt = 0
                         loading = true
                         error = null
-                        webView.reload()
+                        webView.loadUrl(DASHBOARD_URL)
                     },
                 ) {
                     Text(stringResource(R.string.retry))
@@ -296,3 +344,13 @@ internal const val DASHBOARD_URL = "http://$DASHBOARD_HOST:$DASHBOARD_PORT/"
 private const val DASHBOARD_LOGO_HOST = "freenet.org"
 private const val DASHBOARD_LOGO_PATH = "/freenet_logo.svg"
 private const val HOSTED_APP_PATH_PREFIX = "/v1/contract/web/"
+private val DASHBOARD_AUTO_RETRY_BACKOFF_MS = longArrayOf(
+    1_500L,
+    2_000L,
+    3_000L,
+    3_000L,
+    4_000L,
+    5_000L,
+    5_000L,
+    5_000L,
+)

@@ -84,6 +84,7 @@ fun DiagnosticsPreview() {
                 onUseSavedUdp = {},
                 onUseRandomUdp = {},
                 onReset = {},
+                resetMessage = null,
                 canRestoreBackup = true,
                 autoRestartOnCrash = true,
                 onAutoRestartOnCrash = {},

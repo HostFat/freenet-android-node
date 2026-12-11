@@ -151,6 +151,98 @@ class ConnectionLimitsTest {
                 errorCode = null,
             ),
         )
+
+        assertEquals(
+            true,
+            shouldSkipImmediateReconcileAfterConnectivityRestart(
+                scheduledRestart = true,
+                networkChanged = true,
+                current = validatedCellular,
+                policyEligible = true,
+            ),
+        )
+        assertEquals(
+            true,
+            shouldSkipImmediateReconcileAfterConnectivityRestart(
+                scheduledRestart = true,
+                networkChanged = true,
+                current = unvalidatedCellular,
+                policyEligible = false,
+            ),
+        )
+        assertEquals(
+            false,
+            shouldSkipImmediateReconcileAfterConnectivityRestart(
+                scheduledRestart = false,
+                networkChanged = true,
+                current = validatedCellular,
+                policyEligible = false,
+            ),
+        )
+        assertEquals(
+            true,
+            shouldScheduleAutomaticRetry(expectedFailure = true, userRequestedShutdown = false),
+        )
+        assertEquals(
+            false,
+            shouldScheduleAutomaticRetry(expectedFailure = true, userRequestedShutdown = true),
+        )
+        assertEquals(
+            false,
+            shouldScheduleAutomaticRetry(expectedFailure = false, userRequestedShutdown = false),
+        )
+    }
+
+    @Test
+    fun idleControllerCanBeStoppedForResetOnlyWhenNotLive() {
+        assertEquals(
+            true,
+            canStopIdleControllerForReset(
+                serviceActive = true,
+                uiPhase = NodePhase.Waiting,
+                nativeActive = false,
+            ),
+        )
+        assertEquals(
+            true,
+            canStopIdleControllerForReset(
+                serviceActive = true,
+                uiPhase = NodePhase.Paused,
+                nativeActive = false,
+            ),
+        )
+        assertEquals(
+            false,
+            canStopIdleControllerForReset(
+                serviceActive = true,
+                uiPhase = NodePhase.RunningNetwork,
+                nativeActive = false,
+            ),
+        )
+        assertEquals(
+            false,
+            canStopIdleControllerForReset(
+                serviceActive = true,
+                uiPhase = NodePhase.Starting,
+                nativeActive = false,
+            ),
+        )
+        assertEquals(
+            false,
+            canStopIdleControllerForReset(
+                serviceActive = true,
+                uiPhase = NodePhase.Waiting,
+                nativeActive = true,
+            ),
+        )
+        assertEquals(
+            false,
+            canStopIdleControllerForReset(
+                serviceActive = false,
+                uiPhase = NodePhase.Stopped,
+                nativeActive = false,
+            ),
+        )
     }
 
     @Test

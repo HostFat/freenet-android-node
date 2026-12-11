@@ -72,6 +72,43 @@ class AuditFixesTest {
     }
 
     @Test
+    fun prebuiltProcHelpersParsePidUidAndState() {
+        assertEquals(4217, PrebuiltNodeProcess.parsePidText(" 4217 \n"))
+        assertNull(PrebuiltNodeProcess.parsePidText("0"))
+        assertNull(PrebuiltNodeProcess.parsePidText("-5"))
+        assertNull(PrebuiltNodeProcess.parsePidText("not-a-pid"))
+        assertNull(PrebuiltNodeProcess.parsePidText(null))
+
+        val status = """
+            Name:	libfreenet.so
+            State:	S (sleeping)
+            Tgid:	4217
+            Uid:	10342	10342	10342	10342
+        """.trimIndent()
+        assertEquals(10342, PrebuiltNodeProcess.parseUidFromProcStatus(status))
+        assertEquals('S', PrebuiltNodeProcess.parseProcState(status))
+
+        val zombie = "Name:\tlibfreenet.so\nState:\tZ (zombie)\n"
+        assertEquals('Z', PrebuiltNodeProcess.parseProcState(zombie))
+        assertNull(PrebuiltNodeProcess.parseUidFromProcStatus(zombie))
+    }
+
+    @Test
+    fun dashboardReloadKeyTracksStartTimestampAndBackoffEnds() {
+        assertEquals(
+            "Network:2:12345",
+            dashboardReloadKey(NodeMode.Network, 2L, 12345L),
+        )
+        assertEquals(
+            "Network:2:99999",
+            dashboardReloadKey(NodeMode.Network, 2L, 99999L),
+        )
+        assertEquals(1_500L, dashboardAutoRetryDelayMs(0))
+        assertEquals(5_000L, dashboardAutoRetryDelayMs(7))
+        assertNull(dashboardAutoRetryDelayMs(8))
+    }
+
+    @Test
     fun updateInstallerSha256ParserRequiresExactApkName() {
         val goodHash = "a".repeat(64)
         val decoyHash = "b".repeat(64)

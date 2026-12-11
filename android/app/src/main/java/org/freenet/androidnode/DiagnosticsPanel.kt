@@ -220,6 +220,7 @@ internal fun DiagnosticsPanel(
     onUseSavedUdp: () -> Unit,
     onUseRandomUdp: () -> Unit,
     onReset: () -> Unit,
+    resetMessage: String?,
     canRestoreBackup: Boolean,
     autoRestartOnCrash: Boolean,
     onAutoRestartOnCrash: (Boolean) -> Unit,
@@ -282,7 +283,7 @@ internal fun DiagnosticsPanel(
         }
     }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(resetMessage) {
         storage = withContext(Dispatchers.IO) { NodeStorageStats.measure(context) }
     }
 
@@ -605,6 +606,9 @@ internal fun DiagnosticsPanel(
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(stringResource(R.string.reset_node))
+        }
+        resetMessage?.let { message ->
+            Text(message, style = MaterialTheme.typography.bodySmall)
         }
     }
 
