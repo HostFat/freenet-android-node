@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Added Fora to the default Freenet Sites list."
+        "Fixed node stop/restart port-7509 conflicts, network switching reliability, Reset feedback and cleanup, and automatic dashboard reload."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
