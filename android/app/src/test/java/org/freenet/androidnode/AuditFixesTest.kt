@@ -120,13 +120,6 @@ class AuditFixesTest {
     }
 
     @Test
-    fun siteActivityDecodesJsJsonStringTitles() {
-        assertNull(SiteActivity.decodeJsStringResult("null"))
-        assertNull(SiteActivity.decodeJsStringResult("undefined"))
-        assertEquals("River \"Chat\" \\ Home", SiteActivity.decodeJsStringResult("\"River \\\"Chat\\\" \\\\ Home\""))
-    }
-
-    @Test
     fun boundedReaderCapsOutputSize() {
         val text = "abcdefghij"
         assertEquals("abcd", readBoundedText(StringReader(text), 4))

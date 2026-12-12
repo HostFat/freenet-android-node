@@ -4,15 +4,10 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal enum class SiteViewer { INHERIT, APP, BROWSER }
-
-internal enum class OpenWith { APP, BROWSER, ASK }
-
 internal data class FreenetSite(
     val name: String,
     val url: String,
     val predefined: Boolean = false,
-    val viewer: SiteViewer = SiteViewer.INHERIT,
 )
 
 internal object FreenetSites {
@@ -20,12 +15,10 @@ internal object FreenetSites {
     private const val KEY_CUSTOM = "custom_sites"
     private const val KEY_OVERRIDES = "default_overrides"
     private const val KEY_REMOVED = "removed_defaults"
-    private const val KEY_OPEN_WITH = "open_with"
 
     private data class SiteOverride(
         val name: String,
         val url: String,
-        val viewer: SiteViewer,
     )
 
     val defaults = listOf(
@@ -72,24 +65,12 @@ internal object FreenetSites {
         ),
     )
 
-    internal fun parseOpenWith(raw: String?): OpenWith =
-        when (raw) {
-            "app" -> OpenWith.APP
-            "ask" -> OpenWith.ASK
-            "browser" -> OpenWith.BROWSER
-            else -> OpenWith.BROWSER
+    fun containsContractRoot(sites: List<FreenetSite>, rootUrl: String): Boolean {
+        val targetRoot = FreenetOpenLink.contractRoot(rootUrl) ?: return false
+        return sites.any { site ->
+            val resolved = FreenetOpenLink.toLocalUrl(site.url) ?: site.url
+            FreenetOpenLink.contractRoot(resolved) == targetRoot
         }
-
-    fun openWith(context: Context): OpenWith =
-        parseOpenWith(prefs(context).getString(KEY_OPEN_WITH, null))
-
-    fun setOpenWith(context: Context, value: OpenWith) {
-        val raw = when (value) {
-            OpenWith.APP -> "app"
-            OpenWith.BROWSER -> "browser"
-            OpenWith.ASK -> "ask"
-        }
-        prefs(context).edit().putString(KEY_OPEN_WITH, raw).apply()
     }
 
     fun load(context: Context): List<FreenetSite> {
@@ -99,7 +80,7 @@ internal object FreenetSites {
             .filterNot { it.url in removed }
             .map { site ->
                 overrides[site.url]?.let {
-                    FreenetSite(it.name, it.url, true, it.viewer)
+                    FreenetSite(it.name, it.url, true)
                 } ?: site
             }
         val known = edited.map { it.url.trimEnd('/') }.toMutableSet()
@@ -111,13 +92,12 @@ internal object FreenetSites {
         context: Context,
         name: String,
         url: String,
-        viewer: SiteViewer = SiteViewer.INHERIT,
     ): List<FreenetSite> {
         val clean = FreenetOpenLink.toLocalUrl(url) ?: url.trim()
         if (clean.isBlank()) return load(context)
         if (load(context).any { it.url == clean }) return load(context)
         val custom = customSites(context).toMutableList()
-        custom.add(FreenetSite(name.trim().ifBlank { clean }, clean, false, viewer))
+        custom.add(FreenetSite(name.trim().ifBlank { clean }, clean, false))
         saveCustom(context, custom)
         return load(context)
     }
@@ -127,7 +107,6 @@ internal object FreenetSites {
         original: FreenetSite,
         name: String,
         url: String,
-        viewer: SiteViewer,
     ): List<FreenetSite> {
         val clean = FreenetOpenLink.toLocalUrl(url) ?: url.trim()
         if (clean.isBlank()) return load(context)
@@ -139,40 +118,13 @@ internal object FreenetSites {
         if (site.predefined) {
             val overrides = overrides(context).toMutableMap()
             val original = defaultOriginal(overrides, site.url) ?: return current
-            overrides[original] = SiteOverride(cleanName, clean, viewer)
+            overrides[original] = SiteOverride(cleanName, clean)
             saveOverrides(context, overrides)
         } else {
             val custom = customSites(context).toMutableList()
             val customIndex = custom.indexOfFirst { it.url == site.url }
             if (customIndex >= 0) {
-                custom[customIndex] = FreenetSite(cleanName, clean, false, viewer)
-                saveCustom(context, custom)
-            }
-        }
-        return load(context)
-    }
-
-    fun setViewer(
-        context: Context,
-        site: FreenetSite,
-        viewer: SiteViewer,
-    ): List<FreenetSite> {
-        val current = load(context)
-        if (site.predefined) {
-            val overrides = overrides(context).toMutableMap()
-            val original = defaultOriginal(overrides, site.url) ?: return current
-            val existing = overrides[original]
-            overrides[original] = SiteOverride(
-                existing?.name ?: site.name,
-                existing?.url ?: site.url,
-                viewer,
-            )
-            saveOverrides(context, overrides)
-        } else {
-            val custom = customSites(context).toMutableList()
-            val index = custom.indexOfFirst { it.url == site.url }
-            if (index >= 0) {
-                custom[index] = custom[index].copy(viewer = viewer)
+                custom[customIndex] = FreenetSite(cleanName, clean, false)
                 saveCustom(context, custom)
             }
         }
@@ -229,7 +181,6 @@ internal object FreenetSites {
                             SiteOverride(
                                 item.optString("name", url),
                                 url,
-                                viewerOf(item.optString("viewer")),
                             ),
                         )
                     }
@@ -265,7 +216,6 @@ internal object FreenetSites {
                                 item.optString("name", url),
                                 url,
                                 predefined,
-                                viewerOf(item.optString("viewer")),
                             ),
                         )
                     }
@@ -280,8 +230,7 @@ internal object FreenetSites {
             array.put(
                 JSONObject()
                     .put("name", site.name)
-                    .put("url", site.url)
-                    .put("viewer", viewerName(site.viewer)),
+                    .put("url", site.url),
             )
         }
         prefs(context).edit().putString(KEY_CUSTOM, array.toString()).apply()
@@ -294,8 +243,7 @@ internal object FreenetSites {
                 original,
                 JSONObject()
                     .put("name", value.name)
-                    .put("url", value.url)
-                    .put("viewer", viewerName(value.viewer)),
+                    .put("url", value.url),
             )
         }
         prefs(context).edit().putString(KEY_OVERRIDES, root.toString()).apply()
@@ -307,18 +255,6 @@ internal object FreenetSites {
             array.put(url)
         }
         prefs(context).edit().putString(KEY_REMOVED, array.toString()).apply()
-    }
-
-    private fun viewerOf(raw: String): SiteViewer = when (raw) {
-        "app" -> SiteViewer.APP
-        "browser" -> SiteViewer.BROWSER
-        else -> SiteViewer.INHERIT
-    }
-
-    private fun viewerName(viewer: SiteViewer): String = when (viewer) {
-        SiteViewer.APP -> "app"
-        SiteViewer.BROWSER -> "browser"
-        SiteViewer.INHERIT -> "inherit"
     }
 
     private fun prefs(context: Context) =

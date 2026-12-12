@@ -37,11 +37,28 @@ internal object FreenetOpenLink {
         """^http://127\.0\.0\.1:7509/v1/contract/web/(.+)$""",
         RegexOption.IGNORE_CASE,
     )
+    private val CONTRACT_ROOT_PATTERN = Regex(
+        """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+)(?:/|$|[?#])""",
+    )
+    private val CONTRACT_NO_SLASH_ROOT_PATTERN = Regex(
+        """^(http://127\.0\.0\.1:7509/v1/contract/web/[^/?#]+)([?#].*)?$""",
+    )
     private val ALLOWED_REST_PATTERN = Regex(
         """^[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%{}|^]*$""",
     )
 
     fun toLocalUrl(uri: Uri?): String? = uri?.toString()?.let(::toLocalUrl)
+
+    fun contractRoot(url: String?): String? {
+        if (url.isNullOrBlank()) return null
+        val prefix = CONTRACT_ROOT_PATTERN.find(url)?.groupValues?.getOrNull(1) ?: return null
+        return "$prefix/"
+    }
+
+    fun normalizeContractUrl(url: String): String {
+        val match = CONTRACT_NO_SLASH_ROOT_PATTERN.matchEntire(url) ?: return url
+        return "${match.groupValues[1]}/${match.groupValues[2]}"
+    }
 
     fun toLocalUrl(rawUrl: String?): String? {
         val trimmed = rawUrl?.trim() ?: return null

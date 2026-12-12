@@ -138,4 +138,57 @@ class FreenetOpenLinkTest {
             FreenetOpenLink.toLocalUrl("https://freenet.org/open#$sampleId/" + "a".repeat(2000)),
         )
     }
+
+    @Test
+    fun extractsNormalizedContractRootAndNormalizesTrailingSlash() {
+        val riverRoot = "http://127.0.0.1:7509/v1/contract/web/$short43Id/"
+        val noSlash = riverRoot.trimEnd('/')
+        assertEquals(riverRoot, FreenetOpenLink.contractRoot(riverRoot))
+        assertEquals(riverRoot, FreenetOpenLink.contractRoot(noSlash))
+        assertEquals(riverRoot, FreenetOpenLink.contractRoot("${riverRoot}room/1?a=1#msg"))
+        assertEquals(riverRoot, FreenetOpenLink.contractRoot("$noSlash#room"))
+        assertNull(FreenetOpenLink.contractRoot("http://127.0.0.1:7509/"))
+        assertNull(FreenetOpenLink.contractRoot("https://freenet.org/open#abc/"))
+
+        assertEquals(riverRoot, FreenetOpenLink.normalizeContractUrl(noSlash))
+        assertEquals(
+            "$riverRoot?board=tech#top",
+            FreenetOpenLink.normalizeContractUrl("$noSlash?board=tech#top"),
+        )
+        assertEquals(riverRoot, FreenetOpenLink.normalizeContractUrl(riverRoot))
+        assertEquals(
+            "${riverRoot}board/tech",
+            FreenetOpenLink.normalizeContractUrl("${riverRoot}board/tech"),
+        )
+        assertEquals(
+            "http://127.0.0.1:7509/",
+            FreenetOpenLink.normalizeContractUrl("http://127.0.0.1:7509/"),
+        )
+    }
+
+    @Test
+    fun checksWhetherContractRootIsAlreadySavedInFreenetSites() {
+        val sites = FreenetSites.defaults + FreenetSite(
+            name = "Share Saved",
+            url = "https://freenet.org/open#$sampleId/",
+        )
+        assertTrue(
+            FreenetSites.containsContractRoot(
+                sites,
+                "http://127.0.0.1:7509/v1/contract/web/$short43Id/",
+            ),
+        )
+        assertTrue(
+            FreenetSites.containsContractRoot(
+                sites,
+                "http://127.0.0.1:7509/v1/contract/web/$sampleId/#post=1",
+            ),
+        )
+        assertFalse(
+            FreenetSites.containsContractRoot(
+                sites,
+                "http://127.0.0.1:7509/v1/contract/web/11111111111111111111111111111111/",
+            ),
+        )
+    }
 }

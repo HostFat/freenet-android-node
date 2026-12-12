@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Fixed node stop/restart port-7509 conflicts, network switching reliability, Reset feedback and cleanup, and automatic dashboard reload."
+        "Removed the in-app site viewer: Freenet sites and links now always open in your phone browser."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {

@@ -202,7 +202,6 @@ private fun NodeScreen(
     var configFingerprint by remember { mutableStateOf(ConfigToml.fingerprint(context)) }
     var awaitingExternalConfigEdit by rememberSaveable { mutableStateOf(false) }
     var autoStartedForLink by remember { mutableStateOf<String?>(null) }
-    var askViewerForLink by remember { mutableStateOf<String?>(null) }
     var offerSaveLink by remember { mutableStateOf<String?>(null) }
     var saveLinkName by remember { mutableStateOf("") }
 
@@ -346,14 +345,13 @@ private fun NodeScreen(
     }
 
     fun openExternalBrowserUrl(url: String) {
-        val normalized = SiteActivity.normalizeContractUrl(url)
+        val normalized = FreenetOpenLink.normalizeContractUrl(url)
         val launched = runCatching {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(normalized)))
         }.isSuccess
         if (launched) {
-            val root = SiteActivity.contractRoot(normalized)
-            val savedRoots = SiteActivity.buildSavedSiteNamesByRoot(FreenetSites.load(context))
-            if (root != null && !savedRoots.containsKey(root)) {
+            val root = FreenetOpenLink.contractRoot(normalized)
+            if (root != null && !FreenetSites.containsContractRoot(FreenetSites.load(context), root)) {
                 saveLinkName = ""
                 offerSaveLink = root
             }
@@ -365,13 +363,7 @@ private fun NodeScreen(
         if (nodeState.state == NodePhase.RunningNetwork) {
             autoStartedForLink = null
             onConsumeIncomingLink()
-            when (FreenetSites.openWith(context)) {
-                OpenWith.BROWSER -> openExternalBrowserUrl(target)
-                OpenWith.APP -> context.startActivity(
-                    SiteActivity.intent(context, FreenetSite("", target)),
-                )
-                OpenWith.ASK -> askViewerForLink = target
-            }
+            openExternalBrowserUrl(target)
         } else if (
             nodeState.state != NodePhase.Starting &&
             autoStartedForLink != target
@@ -1085,34 +1077,6 @@ private fun NodeScreen(
                     },
                 ) {
                     Text(stringResource(R.string.external_guide_cancel))
-                }
-            },
-        )
-    }
-
-    askViewerForLink?.let { url ->
-        AlertDialog(
-            onDismissRequest = { askViewerForLink = null },
-            title = { Text(stringResource(R.string.open_in_freenet)) },
-            text = { Text(url, style = MaterialTheme.typography.bodySmall) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        askViewerForLink = null
-                        openExternalBrowserUrl(url)
-                    },
-                ) {
-                    Text(stringResource(R.string.open_in_browser))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        askViewerForLink = null
-                        context.startActivity(SiteActivity.intent(context, FreenetSite("", url)))
-                    },
-                ) {
-                    Text(stringResource(R.string.open_in_app))
                 }
             },
         )

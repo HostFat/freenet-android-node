@@ -66,9 +66,6 @@
                 <data android:mimeType="text/plain" />
             </intent-filter>
         </activity>
-        <activity
-            android:name=".SiteActivity"
-            android:exported="false" />
         <service
             android:name=".FreenetQuickSettingsTileService"
             android:exported="true"

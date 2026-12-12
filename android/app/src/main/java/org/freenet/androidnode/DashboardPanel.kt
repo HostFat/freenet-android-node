@@ -215,13 +215,7 @@ private class LoopbackDashboardClient(
             val context = view?.context
             if (localUrl != null && context != null) {
                 val result = runCatching {
-                    if (FreenetSites.openWith(context) == OpenWith.BROWSER) {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(localUrl)))
-                    } else {
-                        context.startActivity(
-                            SiteActivity.intent(context, FreenetSite("", localUrl)),
-                        )
-                    }
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(localUrl)))
                 }
                 if (result.isFailure) {
                     onError("No browser is available to open this link")
