@@ -1,13 +1,13 @@
 # Toolchain Baseline
 
-Baseline captured: 2026-12-12
+Baseline captured: 2026-12-15
 
 ## Freenet
 
 - Repository: `https://github.com/freenet/freenet-core.git`
-- Release tag: `v0.2.177`
-- Commit: `725d894a545d5c80abed12f53253413d800f336f`
-- Core crate version: `0.2.177`
+- Release tag: `v0.2.178`
+- Commit: `c51a69b3a662caa03ce12451e21e0c8eaa6d6133`
+- Core crate version: `0.2.178`
 - Source modifications: none
 - Submodules: none registered at the captured commit
 
