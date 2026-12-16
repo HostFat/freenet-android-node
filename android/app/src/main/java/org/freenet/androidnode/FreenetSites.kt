@@ -63,6 +63,11 @@ internal object FreenetSites {
             "http://127.0.0.1:7509/v1/contract/web/BvbQPohf6micoP1CBneuhNoZUBMToy6UqW4AzodyaLMW/",
             true,
         ),
+        FreenetSite(
+            "GeoLattice",
+            "http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/",
+            true,
+        ),
     )
 
     fun containsContractRoot(sites: List<FreenetSite>, rootUrl: String): Boolean {

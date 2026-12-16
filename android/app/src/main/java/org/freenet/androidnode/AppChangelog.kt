@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Telemetry now follows Freenet's opt-in default, and your dashboard telemetry choice is preserved across core updates."
+        "Added GeoLattice to the default Freenet Sites list."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
