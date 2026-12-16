@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Removed the in-app site viewer: Freenet sites and links now always open in your phone browser."
+        "Telemetry now follows Freenet's opt-in default, and your dashboard telemetry choice is preserved across core updates."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
