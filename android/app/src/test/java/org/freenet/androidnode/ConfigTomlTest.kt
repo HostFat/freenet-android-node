@@ -99,14 +99,50 @@ class ConfigTomlTest {
     }
 
     @Test
-    fun telemetryMigrationEnablesOnceAndRespectsLaterOptOut() {
-        val legacyConfig = "mode = \"network\"\ntelemetry-enabled = false\n"
-        val migrated = ConfigToml.migrateDefaultTelemetryEnabled(legacyConfig, alreadyMigrated = false)
-        assertEquals(true, ConfigToml.parseBoolean(migrated, ConfigToml.TELEMETRY_ENABLED_KEY))
+    fun telemetryPreferencePreservesExplicitChoiceAndIgnoresLegacyDefault() {
+        val dashboardOptIn = """
+            mode = "network"
+            config-format = 3
+            telemetry-enabled = true
+            telemetry-prompted = true
+        """.trimIndent()
+        val optInPref = ConfigToml.extractTelemetryPreference(dashboardOptIn)
+        assertEquals(true, optInPref.enabled)
+        assertEquals(true, optInPref.prompted)
+        val regeneratedOptIn = ConfigToml.applyTelemetryPreference("mode = \"network\"\n", optInPref)
+        assertEquals(true, ConfigToml.parseBoolean(regeneratedOptIn, ConfigToml.TELEMETRY_ENABLED_KEY))
+        assertEquals(true, ConfigToml.parseBoolean(regeneratedOptIn, ConfigToml.TELEMETRY_PROMPTED_KEY))
 
-        val optedOut = ConfigToml.upsertBoolean(migrated, ConfigToml.TELEMETRY_ENABLED_KEY, false)
-        val preserved = ConfigToml.migrateDefaultTelemetryEnabled(optedOut, alreadyMigrated = true)
-        assertEquals(false, ConfigToml.parseBoolean(preserved, ConfigToml.TELEMETRY_ENABLED_KEY))
+        val dashboardOptOut = """
+            mode = "network"
+            config-format = 3
+            telemetry-enabled = false
+            telemetry-prompted = true
+        """.trimIndent()
+        val optOutPref = ConfigToml.extractTelemetryPreference(dashboardOptOut)
+        assertEquals(false, optOutPref.enabled)
+        assertEquals(true, optOutPref.prompted)
+        val regeneratedOptOut = ConfigToml.applyTelemetryPreference("mode = \"network\"\n", optOutPref)
+        assertEquals(false, ConfigToml.parseBoolean(regeneratedOptOut, ConfigToml.TELEMETRY_ENABLED_KEY))
+        assertEquals(true, ConfigToml.parseBoolean(regeneratedOptOut, ConfigToml.TELEMETRY_PROMPTED_KEY))
+
+        val legacyDefault = "mode = \"network\"\ntelemetry-enabled = true\n"
+        val legacyPref = ConfigToml.extractTelemetryPreference(legacyDefault)
+        assertNull(legacyPref.enabled)
+        assertEquals(false, legacyPref.prompted)
+        val regeneratedLegacy = ConfigToml.applyTelemetryPreference("mode = \"network\"\n", legacyPref)
+        assertNull(ConfigToml.parseBoolean(regeneratedLegacy, ConfigToml.TELEMETRY_ENABLED_KEY))
+        assertNull(ConfigToml.parseBoolean(regeneratedLegacy, ConfigToml.TELEMETRY_PROMPTED_KEY))
+
+        val legacyOptOut = "mode = \"network\"\ntelemetry-enabled = false\n"
+        val legacyOptOutPref = ConfigToml.extractTelemetryPreference(legacyOptOut)
+        assertEquals(false, legacyOptOutPref.enabled)
+        assertEquals(false, legacyOptOutPref.prompted)
+
+        val format3ManualOptIn = "mode = \"network\"\nconfig-format = 3\ntelemetry-enabled = true\n"
+        val manualPref = ConfigToml.extractTelemetryPreference(format3ManualOptIn)
+        assertEquals(true, manualPref.enabled)
+        assertEquals(true, manualPref.prompted)
     }
 
     @Test
@@ -132,20 +168,27 @@ class ConfigTomlTest {
             ConfigToml.parseString(refreshed, ConfigToml.TELEMETRY_ENDPOINT_KEY),
         )
 
-        val withDefaultHost = ConfigToml.upsertString(
-            base,
-            ConfigToml.TELEMETRY_ENDPOINT_KEY,
+        for (defaultEndpoint in listOf(
+            ConfigToml.HTTPS_TELEMETRY_ENDPOINT,
+            "${ConfigToml.HTTPS_TELEMETRY_ENDPOINT}/",
             ConfigToml.DEFAULT_TELEMETRY_ENDPOINT,
-        )
-        val fromDefaultHost = ConfigToml.applyTelemetryEndpoint(
-            withDefaultHost,
-            resolvedEndpoint = "http://5.9.111.215:4318",
-            previousResolvedEndpoint = null,
-        )
-        assertEquals(
-            "http://5.9.111.215:4318",
-            ConfigToml.parseString(fromDefaultHost, ConfigToml.TELEMETRY_ENDPOINT_KEY),
-        )
+            ConfigToml.LEGACY_TELEMETRY_ENDPOINT,
+        )) {
+            val withDefaultHost = ConfigToml.upsertString(
+                base,
+                ConfigToml.TELEMETRY_ENDPOINT_KEY,
+                defaultEndpoint,
+            )
+            val fromDefaultHost = ConfigToml.applyTelemetryEndpoint(
+                withDefaultHost,
+                resolvedEndpoint = "http://5.9.111.215:4318",
+                previousResolvedEndpoint = null,
+            )
+            assertEquals(
+                "http://5.9.111.215:4318",
+                ConfigToml.parseString(fromDefaultHost, ConfigToml.TELEMETRY_ENDPOINT_KEY),
+            )
+        }
 
         val custom = ConfigToml.upsertString(
             base,

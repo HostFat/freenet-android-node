@@ -34,7 +34,6 @@ internal object PrebuiltNodeProcess {
     private const val GATEWAYS_INDEX = "https://freenet.org/keys/gateways.toml"
     private const val TELEMETRY_HOST = "telemetry.freenet.org"
     private const val TELEMETRY_PORT = "4318"
-    private const val TELEMETRY_MIGRATED_KEY = "prebuilt_telemetry_default_enabled_v1"
     private const val TELEMETRY_RESOLVED_ENDPOINT_KEY = "prebuilt_telemetry_resolved_endpoint"
     private val GATEWAY_KEY = Regex("""public[_-]key\s*=\s*"[^"]+"""")
 
@@ -143,6 +142,11 @@ internal object PrebuiltNodeProcess {
         val previousCore = runtimePrefs.getString(NodeBackup.CORE_VERSION_KEY, "").orEmpty()
         val previousTelemetryEndpoint = runtimePrefs.getString(TELEMETRY_RESOLVED_ENDPOINT_KEY, null)
         val coreChanged = previousCore != BuildConfig.CORE_VERSION
+        val preservedTelemetry = if (configFile.isFile) {
+            runCatching { ConfigToml.extractTelemetryPreference(configFile.readText()) }.getOrNull()
+        } else {
+            null
+        }
         if (coreChanged) {
             appendInfoLog(
                 "core changed from '$previousCore' to '${BuildConfig.CORE_VERSION}'; " +
@@ -151,25 +155,24 @@ internal object PrebuiltNodeProcess {
             configFile.delete()
         }
         if (!configFile.isFile || !configFile.readText().contains("log_level")) {
-            configFile.writeText(
-                completeConfig(
-                    configDir = configDir,
-                    dataDir = dataDir,
-                    logDir = logDir,
-                    contractsDir = contractsDir,
-                    delegatesDir = delegatesDir,
-                    secretsDir = secretsDir,
-                    dbDir = dbDir,
-                    eventLogDir = eventLogDir,
-                    wasmtimeDir = wasmtimeDir,
-                    websocketPort = websocketPort,
-                    networkPort = if (customPort) coercedCustomPort else null,
-                    minConnections = minConnections,
-                    maxConnections = maxConnections,
-                    uploadCapBytesPerSec = uploadCapBytesPerSec,
-                    telemetryEndpoint = previousTelemetryEndpoint,
-                ),
+            val generated = completeConfig(
+                configDir = configDir,
+                dataDir = dataDir,
+                logDir = logDir,
+                contractsDir = contractsDir,
+                delegatesDir = delegatesDir,
+                secretsDir = secretsDir,
+                dbDir = dbDir,
+                eventLogDir = eventLogDir,
+                wasmtimeDir = wasmtimeDir,
+                websocketPort = websocketPort,
+                networkPort = if (customPort) coercedCustomPort else null,
+                minConnections = minConnections,
+                maxConnections = maxConnections,
+                uploadCapBytesPerSec = uploadCapBytesPerSec,
+                telemetryEndpoint = previousTelemetryEndpoint,
             )
+            configFile.writeText(ConfigToml.applyTelemetryPreference(generated, preservedTelemetry))
             appendInfoLog("config.toml written (${configFile.length()} bytes)")
         } else {
             ensureNetworkConfigFields(
@@ -257,19 +260,14 @@ internal object PrebuiltNodeProcess {
             telemetryThread.interrupt()
         }
         val resolvedTelemetry = resolvedTelemetryRef.get()
-        val telemetryAlreadyMigrated = runtimePrefs.getBoolean(TELEMETRY_MIGRATED_KEY, false)
         applyTelemetryConfig(
             configFile = configFile,
-            alreadyMigrated = telemetryAlreadyMigrated,
             resolvedEndpoint = resolvedTelemetry,
             previousResolvedEndpoint = previousTelemetryEndpoint,
         )
         runtimePrefs.edit().apply {
             if (coreChanged) {
                 putString(NodeBackup.CORE_VERSION_KEY, BuildConfig.CORE_VERSION)
-            }
-            if (!telemetryAlreadyMigrated) {
-                putBoolean(TELEMETRY_MIGRATED_KEY, true)
             }
             if (resolvedTelemetry != null) {
                 putString(TELEMETRY_RESOLVED_ENDPOINT_KEY, resolvedTelemetry)
@@ -734,7 +732,6 @@ internal object PrebuiltNodeProcess {
         appendLine("log_level = \"info\"")
         appendLine("is_gateway = false")
         appendLine("enable-event-log = false")
-        appendLine("telemetry-enabled = true")
         if (!telemetryEndpoint.isNullOrBlank()) {
             appendLine("telemetry-endpoint = \"$telemetryEndpoint\"")
         }
@@ -947,15 +944,13 @@ internal object PrebuiltNodeProcess {
 
     private fun applyTelemetryConfig(
         configFile: File,
-        alreadyMigrated: Boolean,
         resolvedEndpoint: String?,
         previousResolvedEndpoint: String?,
     ) {
         if (!configFile.isFile) return
         val current = configFile.readText()
-        var updated = ConfigToml.migrateDefaultTelemetryEnabled(current, alreadyMigrated)
-        updated = ConfigToml.applyTelemetryEndpoint(
-            updated,
+        val updated = ConfigToml.applyTelemetryEndpoint(
+            current,
             resolvedEndpoint = resolvedEndpoint,
             previousResolvedEndpoint = previousResolvedEndpoint,
         )

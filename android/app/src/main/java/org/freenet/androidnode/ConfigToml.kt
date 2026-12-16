@@ -21,10 +21,20 @@ internal object ConfigToml {
     const val NETWORK_PORT_KEY = "network-port"
     const val BANDWIDTH_LIMIT_KEY = "total_bandwidth_limit"
     const val TELEMETRY_ENABLED_KEY = "telemetry-enabled"
+    const val TELEMETRY_PROMPTED_KEY = "telemetry-prompted"
     const val TELEMETRY_ENDPOINT_KEY = "telemetry-endpoint"
+    const val CONFIG_FORMAT_KEY = "config-format"
+    const val PRESENCE_CONFIG_FORMAT = 3
+    const val HTTPS_TELEMETRY_ENDPOINT = "https://telemetry.freenet.org"
     const val DEFAULT_TELEMETRY_ENDPOINT = "http://telemetry.freenet.org:4318"
     const val LEGACY_TELEMETRY_ENDPOINT = "http://nova.locut.us:4318"
     const val FILE_PROVIDER_SUFFIX = ".fileprovider"
+
+    internal data class TelemetryPreference(
+        val enabled: Boolean? = null,
+        val prompted: Boolean = false,
+        val endpoint: String? = null,
+    )
 
     fun file(context: Context): File =
         if (BuildConfig.PREBUILT_NODE) {
@@ -217,8 +227,53 @@ internal object ConfigToml {
         return regex.find(text)?.groupValues?.get(1)
     }
 
-    fun migrateDefaultTelemetryEnabled(text: String, alreadyMigrated: Boolean): String =
-        if (alreadyMigrated) text else upsertBoolean(text, TELEMETRY_ENABLED_KEY, true)
+    /**
+     * Reads the user's explicit telemetry preference before regenerating
+     * `config.toml` across a `freenet-core` upgrade. Mirrors freenet-core's
+     * format-3 opt-in semantics: a pre-format-3 `telemetry-enabled = true`
+     * without `telemetry-prompted = true` was an old written default, not an
+     * explicit opt-in, so it is not carried forward.
+     */
+    fun extractTelemetryPreference(text: String): TelemetryPreference {
+        val format = parseInt(text, CONFIG_FORMAT_KEY) ?: 0
+        val rawEnabled = parseBoolean(text, TELEMETRY_ENABLED_KEY)
+            ?: parseBoolean(text, "telemetry_enabled")
+        val rawPrompted = parseBoolean(text, TELEMETRY_PROMPTED_KEY)
+            ?: parseBoolean(text, "telemetry_prompted")
+            ?: false
+        val endpoint = (
+            parseString(text, TELEMETRY_ENDPOINT_KEY)
+                ?: parseString(text, "telemetry_endpoint")
+            )?.trim()?.takeIf { it.isNotEmpty() }
+
+        val explicitEnabled = when {
+            rawEnabled == null -> null
+            rawEnabled == false -> false
+            rawPrompted || format >= PRESENCE_CONFIG_FORMAT -> true
+            else -> null
+        }
+        val preservePrompted = rawPrompted || (explicitEnabled == true)
+        return TelemetryPreference(
+            enabled = explicitEnabled,
+            prompted = preservePrompted,
+            endpoint = endpoint,
+        )
+    }
+
+    fun applyTelemetryPreference(text: String, preference: TelemetryPreference?): String {
+        if (preference == null) return text
+        var updated = text
+        if (preference.enabled != null) {
+            updated = upsertBoolean(updated, TELEMETRY_ENABLED_KEY, preference.enabled)
+        }
+        if (preference.prompted) {
+            updated = upsertBoolean(updated, TELEMETRY_PROMPTED_KEY, true)
+        }
+        if (!preference.endpoint.isNullOrBlank()) {
+            updated = upsertString(updated, TELEMETRY_ENDPOINT_KEY, preference.endpoint)
+        }
+        return updated
+    }
 
     fun applyTelemetryEndpoint(
         text: String,
@@ -227,9 +282,11 @@ internal object ConfigToml {
     ): String {
         val target = resolvedEndpoint?.trim()?.takeIf { it.isNotEmpty() } ?: return text
         val existing = parseString(text, TELEMETRY_ENDPOINT_KEY)?.trim()
+        val normalizedExisting = existing?.trimEnd('/')
         val canReplace = existing.isNullOrEmpty() ||
-            existing == DEFAULT_TELEMETRY_ENDPOINT ||
-            existing == LEGACY_TELEMETRY_ENDPOINT ||
+            normalizedExisting.equals(HTTPS_TELEMETRY_ENDPOINT, ignoreCase = true) ||
+            normalizedExisting.equals(DEFAULT_TELEMETRY_ENDPOINT, ignoreCase = true) ||
+            normalizedExisting.equals(LEGACY_TELEMETRY_ENDPOINT, ignoreCase = true) ||
             (!previousResolvedEndpoint.isNullOrBlank() && existing == previousResolvedEndpoint.trim())
         return if (canReplace) upsertString(text, TELEMETRY_ENDPOINT_KEY, target) else text
     }
