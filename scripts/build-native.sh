@@ -23,3 +23,5 @@ cargo ndk \
   build \
   --locked \
   --release
+
+"${repo_root}/scripts/build-watcher.sh"

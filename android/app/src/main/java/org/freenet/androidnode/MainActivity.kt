@@ -191,6 +191,7 @@ private fun NodeScreen(
     var drawerSection by rememberSaveable { mutableStateOf(DrawerSection.Main) }
     var showLogs by rememberSaveable { mutableStateOf(false) }
     var showSites by rememberSaveable { mutableStateOf(false) }
+    var showDappAlerts by rememberSaveable { mutableStateOf(false) }
     var showConfigEditor by rememberSaveable { mutableStateOf(false) }
     var showNoEditor by rememberSaveable { mutableStateOf(false) }
     var showExternalGuideConfirm by rememberSaveable { mutableStateOf(false) }
@@ -205,7 +206,7 @@ private fun NodeScreen(
     var offerSaveLink by remember { mutableStateOf<String?>(null) }
     var saveLinkName by remember { mutableStateOf("") }
 
-    val showingSubPanel = showLogs || showConfigEditor || showSites
+    val showingSubPanel = showLogs || showConfigEditor || showSites || showDappAlerts
 
     fun adoptConfigFingerprint(userInitiatedEdit: Boolean) {
         val now = ConfigToml.fingerprint(context)
@@ -786,6 +787,7 @@ private fun NodeScreen(
                                 scope.launch {
                                     drawerState.close()
                                     showSites = true
+                                    showDappAlerts = false
                                     showLogs = false
                                     showConfigEditor = false
                                 }
@@ -793,6 +795,20 @@ private fun NodeScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(stringResource(R.string.freenet_sites))
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    drawerState.close()
+                                    showDappAlerts = true
+                                    showSites = false
+                                    showLogs = false
+                                    showConfigEditor = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.dapp_alerts_nav))
                         }
                         HorizontalDivider()
                         NodeControlStrip(
@@ -891,6 +907,13 @@ private fun NodeScreen(
                     onStartNode = {
                         withNotificationPermission(nodeViewModel::startNetworkNode)
                     },
+                )
+            } else if (showDappAlerts) {
+                DappAlertsPanel(
+                    modifier = Modifier.fillMaxSize(),
+                    nodeRunning = nodeState.state.isRunning,
+                    onClose = { showDappAlerts = false },
+                    onRequestNotificationPermission = ::withNotificationPermission,
                 )
             } else if (showLogs) {
                 RecentLogsPanel(

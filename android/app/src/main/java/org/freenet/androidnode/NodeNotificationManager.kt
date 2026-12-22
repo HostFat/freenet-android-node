@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 
 class NodeNotificationManager(private val context: Context) {
@@ -32,6 +33,16 @@ class NodeNotificationManager(private val context: Context) {
             setShowBadge(true)
         }
         notificationManager.createNotificationChannel(events)
+        val dappAlerts = NotificationChannel(
+            DAPP_ALERT_CHANNEL_ID,
+            context.getString(R.string.dapp_alert_notification_channel_name),
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = context.getString(R.string.dapp_alert_notification_channel_description)
+            enableVibration(true)
+            setShowBadge(true)
+        }
+        notificationManager.createNotificationChannel(dappAlerts)
     }
 
     fun build(state: NodeUiState): Notification {
@@ -131,6 +142,50 @@ class NodeNotificationManager(private val context: Context) {
         )
     }
 
+    fun notifyDappAlert(
+        alertId: Int,
+        title: String,
+        text: String,
+        openUrl: String?,
+        urgent: Boolean,
+    ) {
+        if (
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val tapIntent = if (
+            !openUrl.isNullOrBlank() &&
+            (openUrl.startsWith("http://") || openUrl.startsWith("https://"))
+        ) {
+            Intent(Intent.ACTION_VIEW, Uri.parse(openUrl)).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
+            }
+        } else {
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        }
+        val contentPending = PendingIntent.getActivity(
+            context,
+            REQUEST_DAPP_ALERT_BASE + (alertId and 0xFF),
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val notification = Notification.Builder(context, DAPP_ALERT_CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_node_notification)
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setCategory(if (urgent) Notification.CATEGORY_ALARM else Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(contentPending)
+            .build()
+        notificationManager.notify(alertId, notification)
+    }
+
     private fun notifyEvent(id: Int, title: String, text: String) {
         if (
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -163,11 +218,15 @@ class NodeNotificationManager(private val context: Context) {
         const val CHANNEL_ID = "freenet_node_status"
         const val NOTIFICATION_ID = 7509
         const val EVENT_CHANNEL_ID = "freenet_node_events"
+        const val DAPP_ALERT_CHANNEL_ID = "freenet_dapp_alerts"
         const val EVENT_CONNECTED_ID = 7511
         const val EVENT_STOPPED_ID = 7512
         const val EVENT_UDP_BUSY_ID = 7513
+        const val DAPP_ALERT_TEST_ID = 7600
+        const val DAPP_ALERT_BASE_ID = 7601
 
         private const val REQUEST_OPEN_APP = 1
         private const val REQUEST_STOP = 3
+        private const val REQUEST_DAPP_ALERT_BASE = 200
     }
 }

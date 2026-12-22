@@ -8,6 +8,7 @@
 /android/app/build/
 /android/app/src/main/jniLibs/
 /native/target/
+/watcher/target/
 local.properties
 *.iml
 .idea/
