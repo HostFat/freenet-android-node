@@ -65,11 +65,22 @@ class DappAlertPrefsTest {
     @Test
     fun parsesWatcherStatusAndAlertsEnvelopes() {
         val status = DappWatcherBridge.parseStatus(
-            """{"ok":true,"data":{"running":true,"connected":true,"watchedCount":2}}""",
+            """{"ok":true,"data":{"running":true,"connected":true,"watchedCount":2,"lastError":null}}""",
         )
         assertTrue(status.running)
         assertTrue(status.connected)
         assertEquals(2, status.watchedCount)
+        assertNull(status.lastError)
+
+        val statusWithError = DappWatcherBridge.parseStatus(
+            """{"ok":true,"data":{"running":true,"connected":false,"watchedCount":1,"lastError":"ws disconnected"}}""",
+        )
+        assertEquals("ws disconnected", statusWithError.lastError)
+
+        val failedWithNullError = DappWatcherBridge.parseStatus(
+            """{"ok":false,"error":null}""",
+        )
+        assertEquals("Watcher error", failedWithNullError.lastError)
 
         val alerts = DappWatcherBridge.parseAlerts(
             """{"ok":true,"data":[{"ruleId":"r1","eventKey":"k1","title":"Attack!","body":"Push 40","openUrl":"http://127.0.0.1:7509/","urgent":true}]}""",

@@ -80,9 +80,10 @@ internal object DappWatcherBridge {
     internal fun parseStatus(rawJson: String): WatcherStatusSnapshot {
         val root = JSONObject(rawJson)
         if (!root.optBoolean("ok", false)) {
+            val err = if (root.isNull("error")) "" else root.optString("error")
             return WatcherStatusSnapshot(
                 available = true,
-                lastError = root.optString("error").ifBlank { "Watcher error" },
+                lastError = err.ifBlank { "Watcher error" },
             )
         }
         val data = root.optJSONObject("data") ?: return WatcherStatusSnapshot(available = true)
@@ -91,7 +92,11 @@ internal object DappWatcherBridge {
             running = data.optBoolean("running", false),
             connected = data.optBoolean("connected", false),
             watchedCount = data.optInt("watchedCount", 0),
-            lastError = data.optString("lastError").takeIf { it.isNotBlank() },
+            lastError = if (data.isNull("lastError")) {
+                null
+            } else {
+                data.optString("lastError").takeIf { it.isNotBlank() }
+            },
         )
     }
 
