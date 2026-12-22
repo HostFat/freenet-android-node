@@ -367,7 +367,7 @@ private fun DappAlertRuleDialog(
                         style = MaterialTheme.typography.labelMedium,
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        contractSites.take(6).forEach { site ->
+                        contractSites.forEach { site ->
                             OutlinedButton(
                                 onClick = {
                                     name = site.name
