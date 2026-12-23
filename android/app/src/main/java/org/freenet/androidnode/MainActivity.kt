@@ -341,6 +341,7 @@ private fun NodeScreen(
             drawerState.isOpen -> closeDrawer()
             showConfigEditor -> showConfigEditor = false
             showSites -> showSites = false
+            showDappAlerts -> showDappAlerts = false
             else -> showLogs = false
         }
     }
@@ -486,6 +487,21 @@ private fun NodeScreen(
                     ) {
                     when (drawerSection) {
                         DrawerSection.Settings -> {
+                        OutlinedButton(
+                            onClick = {
+                                scope.launch {
+                                    drawerState.close()
+                                    showDappAlerts = true
+                                    showSites = false
+                                    showLogs = false
+                                    showConfigEditor = false
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(stringResource(R.string.dapp_alerts_nav))
+                        }
+                        HorizontalDivider()
                         Text(
                             stringResource(R.string.updates_section_title),
                             style = MaterialTheme.typography.titleMedium,
@@ -658,6 +674,7 @@ private fun NodeScreen(
                                     scope.launch {
                                         drawerState.close()
                                         showSites = false
+                                        showDappAlerts = false
                                         showConfigEditor = false
                                         showLogs = true
                                     }
@@ -673,6 +690,7 @@ private fun NodeScreen(
                                     scope.launch {
                                         drawerState.close()
                                         showSites = false
+                                        showDappAlerts = false
                                         showLogs = false
                                         showConfigEditor = true
                                     }
@@ -682,6 +700,7 @@ private fun NodeScreen(
                                         scope.launch {
                                             drawerState.close()
                                             showSites = false
+                                            showDappAlerts = false
                                             showLogs = false
                                             showConfigEditor = true
                                         }
@@ -795,20 +814,6 @@ private fun NodeScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(stringResource(R.string.freenet_sites))
-                        }
-                        OutlinedButton(
-                            onClick = {
-                                scope.launch {
-                                    drawerState.close()
-                                    showDappAlerts = true
-                                    showSites = false
-                                    showLogs = false
-                                    showConfigEditor = false
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(stringResource(R.string.dapp_alerts_nav))
                         }
                         HorizontalDivider()
                         NodeControlStrip(
