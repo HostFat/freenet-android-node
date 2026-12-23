@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Added GeoLattice to the default Freenet Sites list."
+        "Added TerraFlux to default Freenet Sites and native background dApp contract alerts (under Settings)."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
