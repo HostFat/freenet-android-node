@@ -70,10 +70,12 @@ jobs:
           filters: |
             native:
               - 'native/**'
+              - 'watcher/**'
               - 'Dockerfile'
               - 'compose.yaml'
               - 'scripts/build-debug.sh'
               - 'scripts/build-native.sh'
+              - 'scripts/build-watcher.sh'
               - 'scripts/build-release.sh'
               - 'scripts/fetch-prebuilt-node.sh'
               - 'scripts/check.sh'
@@ -862,7 +864,15 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: platform-tools
+          packages: platform-tools ndk;28.2.13676358
+
+      - name: Set up Rust toolchain & cargo-ndk for dApp alert watcher
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.95.0 --target aarch64-linux-android --component clippy --component rustfmt
+          if ! command -v cargo-ndk >/dev/null 2>&1; then
+            cargo install cargo-ndk --locked
+          fi
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
@@ -892,6 +902,8 @@ jobs:
           set -euo pipefail
           cd freenet-android-node
           export PREBUILT_NODE=true
+          export REQUIRE_WATCHER=true
+          export ANDROID_NDK_HOME="${ANDROID_HOME}/ndk/28.2.13676358"
           export GRADLE_USE_DAEMON=true
           export FREENET_PREBUILT_VERSION="${{ github.event.inputs.freenet_core_version }}"
           export APP_VERSION_CODE="${{ github.run_number }}"

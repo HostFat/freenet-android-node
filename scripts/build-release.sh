@@ -22,9 +22,18 @@ gradle_version_args+=("-PprebuiltNode=${PREBUILT_NODE:-false}")
 gradle_version_args+=("-PcoreVersion=${FREENET_PREBUILT_VERSION:-unknown}")
 
 if [[ "${PREBUILT_NODE:-false}" == "true" ]]; then
-  # Release runs the official binary; clean stale JNI libs so only libfreenet.so is packaged.
+  # Release runs the official binary; clean stale JNI libs so only libfreenet.so
+  # and the lightweight libfreenet_watcher.so alert helper are packaged.
   rm -rf "${repo_root}/android/app/src/main/jniLibs"
   "${repo_root}/scripts/fetch-prebuilt-node.sh"
+  if [[ -n "${ANDROID_NDK_HOME:-}" ]] && command -v cargo-ndk >/dev/null 2>&1; then
+    "${repo_root}/scripts/build-watcher.sh"
+  elif [[ "${REQUIRE_WATCHER:-false}" == "true" ]]; then
+    echo "ERROR: REQUIRE_WATCHER=true but ANDROID_NDK_HOME or cargo-ndk is missing" >&2
+    exit 1
+  else
+    echo "WARN: Skipping libfreenet_watcher.so (ANDROID_NDK_HOME or cargo-ndk unavailable)" >&2
+  fi
 else
   rm -rf "${repo_root}/android/app/src/main/jniLibs"
   "${repo_root}/scripts/build-native.sh"

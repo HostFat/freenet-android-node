@@ -86,6 +86,9 @@ class NodeService : Service() {
     private var lastAppliedUploadCap: Long? = null
     @Volatile
     private var hasAppliedUploadCap = false
+    @Volatile
+    private var lastDappWatcherConfigJson: String? = null
+    private var dappAlertSeq: Int = 0
 
     private val powerReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -253,6 +256,15 @@ class NodeService : Service() {
                 }
             }
 
+            ACTION_RELOAD_DAPP_ALERTS -> {
+                serviceScope.launch {
+                    val running = NodeRepository.state.value.state.isRunning
+                    withContext(Dispatchers.IO) {
+                        syncDappWatcher(running = running, forceReload = true)
+                    }
+                }
+            }
+
             ACTION_RESTART_NETWORK -> {
                 NodePolicyRepository.setSuspended(this, false)
                 userRequestedShutdown = false
@@ -331,6 +343,8 @@ class NodeService : Service() {
         lastTrafficReceived = 0L
         DataUsageRepository.flush(this)
         statusJob?.cancel()
+        runCatching { DappWatcherBridge.stopWatcher() }
+        lastDappWatcherConfigJson = null
         val dyingInstanceId = serviceInstanceId
         if (!shutdownCompleted && activeServiceInstance.get() == dyingInstanceId) {
             // The backend stop call blocks. Keep it off the main thread so a
@@ -979,9 +993,28 @@ class NodeService : Service() {
                             }
                         }
                     }
+                    withContext(Dispatchers.IO) {
+                        syncDappWatcher(running = true, forceReload = false)
+                        val alerts = DappWatcherBridge.pollAlerts()
+                        for (alert in alerts) {
+                            dappAlertSeq = (dappAlertSeq + 1) % 64
+                            nodeNotificationManager.notifyDappAlert(
+                                alertId = NodeNotificationManager.DAPP_ALERT_BASE_ID + dappAlertSeq,
+                                title = alert.title,
+                                text = alert.body,
+                                openUrl = alert.openUrl,
+                                urgent = alert.urgent,
+                            )
+                        }
+                    }
                 } else {
                     natTick = 0
                     NodeRepository.publishNatHint(null)
+                    if (lastDappWatcherConfigJson != null) {
+                        withContext(Dispatchers.IO) {
+                            syncDappWatcher(running = false, forceReload = false)
+                        }
+                    }
                 }
                 if (
                     (state.state == NodePhase.Stopped || state.state == NodePhase.Failed) &&
@@ -1047,6 +1080,7 @@ class NodeService : Service() {
         }
         statusJob?.cancelAndJoin()
         statusJob = null
+        withContext(Dispatchers.IO) { syncDappWatcher(running = false, forceReload = false) }
         if (!nativeIsActive()) {
             shutdownCompleted = true
             if (keepController) {
@@ -1272,6 +1306,29 @@ class NodeService : Service() {
         FreenetQuickSettingsTileService.requestUpdate(this)
     }
 
+    private fun syncDappWatcher(running: Boolean, forceReload: Boolean) {
+        if (!running) {
+            if (lastDappWatcherConfigJson != null) {
+                DappWatcherBridge.stopWatcher()
+                lastDappWatcherConfigJson = null
+            }
+            return
+        }
+        val settings = DappAlertPrefs.load(this)
+        if (!settings.masterEnabled || settings.rules.none { it.enabled }) {
+            if (lastDappWatcherConfigJson != null) {
+                DappWatcherBridge.stopWatcher()
+                lastDappWatcherConfigJson = null
+            }
+            return
+        }
+        val configJson = DappAlertPrefs.toWatcherConfigJson(settings, websocketPort = 7509)
+        if (forceReload || configJson != lastDappWatcherConfigJson) {
+            DappWatcherBridge.startWatcher(configJson)
+            lastDappWatcherConfigJson = configJson
+        }
+    }
+
     private fun responseIsSuccessful(response: String): Boolean =
         runCatching { org.json.JSONObject(response).optBoolean("ok") }.getOrDefault(false)
 
@@ -1280,6 +1337,7 @@ class NodeService : Service() {
         const val ACTION_RECONCILE_POLICY = "org.freenet.androidnode.action.RECONCILE_POLICY"
         const val ACTION_STOP = "org.freenet.androidnode.action.STOP"
         const val ACTION_RESTART_NETWORK = "org.freenet.androidnode.action.RESTART_NETWORK"
+        const val ACTION_RELOAD_DAPP_ALERTS = "org.freenet.androidnode.action.RELOAD_DAPP_ALERTS"
 
         private const val STARTUP_POLL_INTERVAL_MS = 500L
         private const val SHUTDOWN_POLL_INTERVAL_MS = 250L
@@ -1317,5 +1375,12 @@ class NodeService : Service() {
 
         fun restartNetworkIntent(context: Context): Intent =
             Intent(context, NodeService::class.java).setAction(ACTION_RESTART_NETWORK)
+
+        fun reloadDappAlerts(context: Context) {
+            if (!NodeRepository.state.value.serviceActive) return
+            val intent = Intent(context, NodeService::class.java)
+                .setAction(ACTION_RELOAD_DAPP_ALERTS)
+            runCatching { context.startService(intent) }
+        }
     }
 }

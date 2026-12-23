@@ -68,6 +68,11 @@ internal object FreenetSites {
             "http://127.0.0.1:7509/v1/contract/web/757fEs3yQBnuP6bceyair8KWigV7dvyKMh4u2ceuYnBN/",
             true,
         ),
+        FreenetSite(
+            "TerraFlux",
+            "http://127.0.0.1:7509/v1/contract/web/CioPD66TzmitHhLiivdUAwbbfroj813LNT5NkKYWkYEj/",
+            true,
+        ),
     )
 
     fun containsContractRoot(sites: List<FreenetSite>, rootUrl: String): Boolean {

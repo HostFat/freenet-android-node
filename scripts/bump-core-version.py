@@ -90,6 +90,16 @@ def main() -> None:
         r'(e\.g\. \$\(basename "\$0"\) )v\d+\.\d+\.\d+',
         rf"\g<1>{args.tag}",
     )
+    # Keep watcher/Cargo.toml pinned to the same freenet-stdlib version as native/Cargo.toml.
+    native_toml = (repo / "native/Cargo.toml").read_text(encoding="utf-8")
+    stdlib_match = re.search(r'freenet-stdlib\s*=\s*\{\s*version\s*=\s*"([^"]+)"', native_toml)
+    watcher_toml = repo / "watcher/Cargo.toml"
+    if stdlib_match and watcher_toml.is_file():
+        replace_once(
+            watcher_toml,
+            r'(freenet-stdlib\s*=\s*\{\s*version\s*=\s*")[^"]+(")',
+            rf"\g<1>{stdlib_match.group(1)}\2",
+        )
     print(f"Pinned documentation to {args.tag} ({args.commit[:12]})")
 
 
