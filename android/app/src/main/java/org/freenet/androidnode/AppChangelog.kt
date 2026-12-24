@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Added TerraFlux to default Freenet Sites and native background dApp contract alerts (under Settings)."
+        "Reduced background CPU and battery usage: paused dashboard WebView in background, slowed background polling, lowered node CPU priority, and tuned mobile core defaults."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {
