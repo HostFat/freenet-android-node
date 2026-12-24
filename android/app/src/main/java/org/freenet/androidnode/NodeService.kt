@@ -950,8 +950,16 @@ class NodeService : Service() {
                             syncLiveBandwidthIfNeeded(currentPolicy, currentConn)
                         }
                     }
+                    val uiForeground = NodeRepository.uiForeground
+                    val screenInteractive = powerManager?.isInteractive ?: true
+                    val hasActiveDappAlerts = lastDappWatcherConfigJson != null
+                    val (_, dashboardPollIntervalMs) = statusPollIntervals(
+                        uiForeground = uiForeground,
+                        screenInteractive = screenInteractive,
+                        hasActiveDappAlerts = hasActiveDappAlerts,
+                    )
                     if (BuildConfig.PREBUILT_NODE) {
-                        if (now - lastDashboardPoll >= DASHBOARD_POLL_INTERVAL_MS || natTick == 1) {
+                        if (now - lastDashboardPoll >= dashboardPollIntervalMs || natTick == 1) {
                             lastDashboardPoll = now
                             DashboardStatus.read()?.let { counts ->
                                 recordTrafficDelta(counts.bytesSent, counts.bytesReceived)
@@ -967,7 +975,8 @@ class NodeService : Service() {
                         }
                     } else {
                         recordTrafficDelta(state.bytesSent, state.bytesReceived)
-                        if (natTick == 1 || natTick % 4 == 0) {
+                        if (natTick == 1 || now - lastDashboardPoll >= dashboardPollIntervalMs) {
+                            lastDashboardPoll = now
                             NodeRepository.publishNatHint(DashboardHints.natHint())
                             state = NodeRepository.state.value
                         }
@@ -993,8 +1002,10 @@ class NodeService : Service() {
                             }
                         }
                     }
-                    withContext(Dispatchers.IO) {
+                    if (natTick == 1) {
                         syncDappWatcher(running = true, forceReload = false)
+                    }
+                    if (lastDappWatcherConfigJson != null) {
                         val alerts = DappWatcherBridge.pollAlerts()
                         for (alert in alerts) {
                             dappAlertSeq = (dappAlertSeq + 1) % 64
@@ -1043,7 +1054,11 @@ class NodeService : Service() {
                 val pollDelay = if (state.state == NodePhase.Starting) {
                     STARTUP_POLL_INTERVAL_MS
                 } else {
-                    STATUS_POLL_INTERVAL_MS
+                    statusPollIntervals(
+                        uiForeground = NodeRepository.uiForeground,
+                        screenInteractive = powerManager?.isInteractive ?: true,
+                        hasActiveDappAlerts = lastDappWatcherConfigJson != null,
+                    ).first
                 }
                 delay(pollDelay)
             }
@@ -1341,8 +1356,27 @@ class NodeService : Service() {
 
         private const val STARTUP_POLL_INTERVAL_MS = 500L
         private const val SHUTDOWN_POLL_INTERVAL_MS = 250L
-        private const val STATUS_POLL_INTERVAL_MS = 2_000L
-        private const val DASHBOARD_POLL_INTERVAL_MS = 5_000L
+        internal const val STATUS_POLL_INTERVAL_MS = 2_000L
+        internal const val BACKGROUND_STATUS_POLL_INTERVAL_MS = 10_000L
+        internal const val BACKGROUND_ALERTS_POLL_INTERVAL_MS = 3_000L
+        internal const val DASHBOARD_POLL_INTERVAL_MS = 5_000L
+        internal const val BACKGROUND_DASHBOARD_POLL_INTERVAL_MS = 60_000L
+
+        internal fun statusPollIntervals(
+            uiForeground: Boolean,
+            screenInteractive: Boolean,
+            hasActiveDappAlerts: Boolean,
+        ): Pair<Long, Long> =
+            if (uiForeground && screenInteractive) {
+                STATUS_POLL_INTERVAL_MS to DASHBOARD_POLL_INTERVAL_MS
+            } else {
+                val statusMs = if (hasActiveDappAlerts) {
+                    BACKGROUND_ALERTS_POLL_INTERVAL_MS
+                } else {
+                    BACKGROUND_STATUS_POLL_INTERVAL_MS
+                }
+                statusMs to BACKGROUND_DASHBOARD_POLL_INTERVAL_MS
+            }
         private const val CONNECTIVITY_SETTLE_MS = 4_000L
         private const val SHUTDOWN_TIMEOUT_MS = 30_000L
         private const val MAX_CRASH_RESTARTS = 5

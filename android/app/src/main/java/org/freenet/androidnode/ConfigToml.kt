@@ -20,6 +20,12 @@ internal object ConfigToml {
     const val MAX_KEY = "max-number-of-connections"
     const val NETWORK_PORT_KEY = "network-port"
     const val BANDWIDTH_LIMIT_KEY = "total_bandwidth_limit"
+    const val LOG_LEVEL_KEY = "log_level"
+    const val MAX_BLOCKING_THREADS_KEY = "max_blocking_threads"
+    const val MAX_HOSTING_DISK_KEY = "max-hosting-disk"
+    const val MOBILE_DEFAULT_LOG_LEVEL = "warn"
+    const val MOBILE_DEFAULT_BLOCKING_THREADS = 2
+    const val MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES = 1024L * 1024L * 1024L
     const val TELEMETRY_ENABLED_KEY = "telemetry-enabled"
     const val TELEMETRY_PROMPTED_KEY = "telemetry-prompted"
     const val TELEMETRY_ENDPOINT_KEY = "telemetry-endpoint"
@@ -289,6 +295,32 @@ internal object ConfigToml {
             normalizedExisting.equals(LEGACY_TELEMETRY_ENDPOINT, ignoreCase = true) ||
             (!previousResolvedEndpoint.isNullOrBlank() && existing == previousResolvedEndpoint.trim())
         return if (canReplace) upsertString(text, TELEMETRY_ENDPOINT_KEY, target) else text
+    }
+
+    /**
+     * One-time upgrade helper for existing phones migrating from the old
+     * desktop-oriented defaults (`log_level = "info"`, `max_blocking_threads = 4`,
+     * unset 5 GiB `max-hosting-disk`). Custom operator overrides are kept intact.
+     */
+    fun migrateMobileCpuDefaults(text: String): String {
+        var updated = text
+        val currentLogLevel = (parseString(updated, LOG_LEVEL_KEY) ?: parseString(updated, "log-level"))
+            ?.trim()
+            ?.lowercase()
+        if (currentLogLevel == "info") {
+            updated = upsertString(updated, LOG_LEVEL_KEY, MOBILE_DEFAULT_LOG_LEVEL)
+        }
+        val currentThreads = parseInt(updated, MAX_BLOCKING_THREADS_KEY)
+            ?: parseInt(updated, "max-blocking-threads")
+        if (currentThreads == null || currentThreads == 4) {
+            updated = upsertInt(updated, MAX_BLOCKING_THREADS_KEY, MOBILE_DEFAULT_BLOCKING_THREADS)
+        }
+        val currentHostingDisk = parseLong(updated, MAX_HOSTING_DISK_KEY)
+            ?: parseLong(updated, "max_hosting_disk")
+        if (currentHostingDisk == null) {
+            updated = upsertLong(updated, MAX_HOSTING_DISK_KEY, MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES)
+        }
+        return updated
     }
 
     fun removeKey(text: String, key: String): String {

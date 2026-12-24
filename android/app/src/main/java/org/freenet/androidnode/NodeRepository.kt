@@ -49,6 +49,9 @@ object NodeRepository {
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val mutableState = MutableStateFlow(NodeUiState())
 
+    @Volatile
+    internal var uiForeground: Boolean = false
+
     val state: StateFlow<NodeUiState> = mutableState.asStateFlow()
     val policies: StateFlow<NodePolicyState> = NodePolicyRepository.state
 

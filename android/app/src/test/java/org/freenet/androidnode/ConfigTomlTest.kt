@@ -205,4 +205,31 @@ class ConfigTomlTest {
             ConfigToml.parseString(customKept, ConfigToml.TELEMETRY_ENDPOINT_KEY),
         )
     }
+
+    @Test
+    fun mobileCpuDefaultsMigrationUpdatesOldDefaultsAndPreservesCustomOverrides() {
+        val legacy = """
+            mode = "network"
+            log_level = "info"
+            max_blocking_threads = 4
+        """.trimIndent()
+        val migrated = ConfigToml.migrateMobileCpuDefaults(legacy)
+        assertEquals("warn", ConfigToml.parseString(migrated, ConfigToml.LOG_LEVEL_KEY))
+        assertEquals(2, ConfigToml.parseInt(migrated, ConfigToml.MAX_BLOCKING_THREADS_KEY))
+        assertEquals(
+            ConfigToml.MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES,
+            ConfigToml.parseLong(migrated, ConfigToml.MAX_HOSTING_DISK_KEY),
+        )
+
+        val custom = """
+            mode = "network"
+            log_level = "debug"
+            max_blocking_threads = 6
+            max-hosting-disk = 2147483648
+        """.trimIndent()
+        val preserved = ConfigToml.migrateMobileCpuDefaults(custom)
+        assertEquals("debug", ConfigToml.parseString(preserved, ConfigToml.LOG_LEVEL_KEY))
+        assertEquals(6, ConfigToml.parseInt(preserved, ConfigToml.MAX_BLOCKING_THREADS_KEY))
+        assertEquals(2147483648L, ConfigToml.parseLong(preserved, ConfigToml.MAX_HOSTING_DISK_KEY))
+    }
 }

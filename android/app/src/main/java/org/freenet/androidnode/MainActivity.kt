@@ -151,6 +151,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        NodeRepository.uiForeground = true
+    }
+
+    override fun onStop() {
+        NodeRepository.uiForeground = false
+        super.onStop()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)

@@ -109,6 +109,53 @@ class AuditFixesTest {
     }
 
     @Test
+    fun backgroundPollingSlowsDownWhenUiOrScreenIsInactive() {
+        assertEquals(
+            NodeService.STATUS_POLL_INTERVAL_MS to NodeService.DASHBOARD_POLL_INTERVAL_MS,
+            NodeService.statusPollIntervals(
+                uiForeground = true,
+                screenInteractive = true,
+                hasActiveDappAlerts = false,
+            ),
+        )
+        assertEquals(
+            NodeService.BACKGROUND_STATUS_POLL_INTERVAL_MS to NodeService.BACKGROUND_DASHBOARD_POLL_INTERVAL_MS,
+            NodeService.statusPollIntervals(
+                uiForeground = false,
+                screenInteractive = true,
+                hasActiveDappAlerts = false,
+            ),
+        )
+        assertEquals(
+            NodeService.BACKGROUND_ALERTS_POLL_INTERVAL_MS to NodeService.BACKGROUND_DASHBOARD_POLL_INTERVAL_MS,
+            NodeService.statusPollIntervals(
+                uiForeground = false,
+                screenInteractive = false,
+                hasActiveDappAlerts = true,
+            ),
+        )
+        assertEquals(
+            NodeService.BACKGROUND_STATUS_POLL_INTERVAL_MS to NodeService.BACKGROUND_DASHBOARD_POLL_INTERVAL_MS,
+            NodeService.statusPollIntervals(
+                uiForeground = true,
+                screenInteractive = false,
+                hasActiveDappAlerts = false,
+            ),
+        )
+    }
+
+    @Test
+    fun prebuiltLaunchWrapperAndStripAnsiWorkAsExpected() {
+        assertEquals(
+            "echo $$ > \"\$1\"; shift; if command -v nice >/dev/null 2>&1; then exec nice -n 10 \"\$@\"; else exec \"\$@\"; fi",
+            PrebuiltNodeProcess.LAUNCH_WRAPPER_SCRIPT,
+        )
+        assertTrue(PrebuiltNodeProcess.LAUNCH_WRAPPER_SCRIPT.contains("exec nice -n 10"))
+        assertEquals("plain log line", PrebuiltNodeProcess.stripAnsi("plain log line"))
+        assertEquals("WARN hello", PrebuiltNodeProcess.stripAnsi("\u001B[33mWARN\u001B[0m hello"))
+    }
+
+    @Test
     fun updateInstallerSha256ParserRequiresExactApkName() {
         val goodHash = "a".repeat(64)
         val decoyHash = "b".repeat(64)

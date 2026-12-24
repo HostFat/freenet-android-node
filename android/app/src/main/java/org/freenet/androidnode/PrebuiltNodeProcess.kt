@@ -35,6 +35,9 @@ internal object PrebuiltNodeProcess {
     private const val TELEMETRY_HOST = "telemetry.freenet.org"
     private const val TELEMETRY_PORT = "4318"
     private const val TELEMETRY_RESOLVED_ENDPOINT_KEY = "prebuilt_telemetry_resolved_endpoint"
+    private const val MOBILE_CPU_DEFAULTS_MIGRATED_KEY = "prebuilt_mobile_cpu_defaults_v1"
+    internal const val LAUNCH_WRAPPER_SCRIPT =
+        "echo $$ > \"\$1\"; shift; if command -v nice >/dev/null 2>&1; then exec nice -n 10 \"\$@\"; else exec \"\$@\"; fi"
     private val GATEWAY_KEY = Regex("""public[_-]key\s*=\s*"[^"]+"""")
 
     private val lock = Any()
@@ -186,6 +189,17 @@ internal object PrebuiltNodeProcess {
                 "connection limits set min=$minConnections max=$maxConnections " +
                     "uploadCap=${uploadCapBytesPerSec ?: "unlimited"}",
             )
+            if (!runtimePrefs.getBoolean(MOBILE_CPU_DEFAULTS_MIGRATED_KEY, false)) {
+                val before = configFile.readText()
+                val migrated = ConfigToml.migrateMobileCpuDefaults(before)
+                if (migrated != before) {
+                    configFile.writeText(migrated)
+                    appendInfoLog("applied mobile CPU defaults (log_level=warn, blocking_threads=2, max-hosting-disk=1GiB)")
+                }
+            }
+        }
+        if (!runtimePrefs.getBoolean(MOBILE_CPU_DEFAULTS_MIGRATED_KEY, false)) {
+            runtimePrefs.edit().putBoolean(MOBILE_CPU_DEFAULTS_MIGRATED_KEY, true).apply()
         }
         applyNetworkPortMode(configFile, udpPortMode, coercedCustomPort)
 
@@ -298,7 +312,7 @@ internal object PrebuiltNodeProcess {
         val command = mutableListOf(
             "/system/bin/sh",
             "-c",
-            "echo $$ > \"$1\"; shift; exec \"$@\"",
+            LAUNCH_WRAPPER_SCRIPT,
             "sh",
             pidFile.absolutePath,
         )
@@ -729,13 +743,14 @@ internal object PrebuiltNodeProcess {
         appendLine("skip_load_from_network = true")
         appendLine("ws-api-address = \"127.0.0.1\"")
         appendLine("ws-api-port = $websocketPort")
-        appendLine("log_level = \"info\"")
+        appendLine("${ConfigToml.LOG_LEVEL_KEY} = \"${ConfigToml.MOBILE_DEFAULT_LOG_LEVEL}\"")
         appendLine("is_gateway = false")
         appendLine("enable-event-log = false")
         if (!telemetryEndpoint.isNullOrBlank()) {
             appendLine("telemetry-endpoint = \"$telemetryEndpoint\"")
         }
-        appendLine("max_blocking_threads = 4")
+        appendLine("${ConfigToml.MAX_BLOCKING_THREADS_KEY} = ${ConfigToml.MOBILE_DEFAULT_BLOCKING_THREADS}")
+        appendLine("${ConfigToml.MAX_HOSTING_DISK_KEY} = ${ConfigToml.MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES}")
         appendLine("config_dir = \"${configDir.absolutePath}\"")
         appendLine("data_dir = \"${dataDir.absolutePath}\"")
         appendLine("log_dir = \"${logDir.absolutePath}\"")
@@ -1016,7 +1031,8 @@ internal object PrebuiltNodeProcess {
 
     private val ansiPattern = Regex("\u001B\\[[0-9;?]*[ -/]*[@-~]")
 
-    private fun stripAnsi(value: String): String = value.replace(ansiPattern, "")
+    internal fun stripAnsi(value: String): String =
+        if (value.indexOf('\u001B') < 0) value else value.replace(ansiPattern, "")
 
     private fun httpGet(url: String, timeoutMs: Int): String {
         val connection = (java.net.URL(url).openConnection()

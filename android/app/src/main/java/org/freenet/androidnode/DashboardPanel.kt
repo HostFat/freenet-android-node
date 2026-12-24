@@ -95,6 +95,7 @@ private fun CoreDashboardWebView(reloadKey: String, modifier: Modifier = Modifie
     var retryAttempt by remember(reloadKey) { mutableIntStateOf(0) }
     val webView = remember(reloadKey) {
         WebView(context).apply {
+            resumeTimers()
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.allowFileAccess = false
@@ -136,11 +137,22 @@ private fun CoreDashboardWebView(reloadKey: String, modifier: Modifier = Modifie
 
     DisposableEffect(lifecycleOwner, webView) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME && error != null) {
-                retryAttempt = 0
-                loading = true
-                error = null
-                webView.loadUrl(DASHBOARD_URL)
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    webView.onPause()
+                    webView.pauseTimers()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    webView.resumeTimers()
+                    webView.onResume()
+                    if (error != null) {
+                        retryAttempt = 0
+                        loading = true
+                        error = null
+                        webView.loadUrl(DASHBOARD_URL)
+                    }
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
