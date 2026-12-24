@@ -35,9 +35,8 @@ internal object PrebuiltNodeProcess {
     private const val TELEMETRY_HOST = "telemetry.freenet.org"
     private const val TELEMETRY_PORT = "4318"
     private const val TELEMETRY_RESOLVED_ENDPOINT_KEY = "prebuilt_telemetry_resolved_endpoint"
-    private const val MOBILE_CPU_DEFAULTS_MIGRATED_KEY = "prebuilt_mobile_cpu_defaults_v1"
-    internal const val LAUNCH_WRAPPER_SCRIPT =
-        "echo $$ > \"\$1\"; shift; if command -v nice >/dev/null 2>&1; then exec nice -n 10 \"\$@\"; else exec \"\$@\"; fi"
+    private const val MOBILE_CPU_DEFAULTS_MIGRATED_KEY = "prebuilt_mobile_cpu_defaults_v2"
+    internal const val LAUNCH_WRAPPER_SCRIPT = "echo $$ > \"\$1\"; shift; exec \"\$@\""
     private val GATEWAY_KEY = Regex("""public[_-]key\s*=\s*"[^"]+"""")
 
     private val lock = Any()
@@ -194,7 +193,7 @@ internal object PrebuiltNodeProcess {
                 val migrated = ConfigToml.migrateMobileCpuDefaults(before)
                 if (migrated != before) {
                     configFile.writeText(migrated)
-                    appendInfoLog("applied mobile CPU defaults (log_level=warn, blocking_threads=2, max-hosting-disk=1GiB)")
+                    appendInfoLog("applied mobile CPU defaults (log_level=warn, blocking_threads=4, max-hosting-disk=1GiB)")
                 }
             }
         }

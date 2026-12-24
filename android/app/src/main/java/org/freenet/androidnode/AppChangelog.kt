@@ -31,7 +31,7 @@ internal object AppChangelog {
     const val LAST_SEEN_VERSION = "last_seen_version"
 
     const val LINE =
-        "Reduced background CPU and battery usage: paused dashboard WebView in background, slowed background polling, lowered node CPU priority, and tuned mobile core defaults."
+        "Reduced background CPU and battery usage without slowing page loads: paused dashboard WebView in background, slowed background polling, and tuned mobile core defaults."
 
     fun pendingLine(context: Context): String? {
         val current = runCatching {

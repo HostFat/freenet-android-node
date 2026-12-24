@@ -211,11 +211,11 @@ class ConfigTomlTest {
         val legacy = """
             mode = "network"
             log_level = "info"
-            max_blocking_threads = 4
+            max_blocking_threads = 2
         """.trimIndent()
         val migrated = ConfigToml.migrateMobileCpuDefaults(legacy)
         assertEquals("warn", ConfigToml.parseString(migrated, ConfigToml.LOG_LEVEL_KEY))
-        assertEquals(2, ConfigToml.parseInt(migrated, ConfigToml.MAX_BLOCKING_THREADS_KEY))
+        assertEquals(4, ConfigToml.parseInt(migrated, ConfigToml.MAX_BLOCKING_THREADS_KEY))
         assertEquals(
             ConfigToml.MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES,
             ConfigToml.parseLong(migrated, ConfigToml.MAX_HOSTING_DISK_KEY),

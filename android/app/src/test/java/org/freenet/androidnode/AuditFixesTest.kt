@@ -147,10 +147,10 @@ class AuditFixesTest {
     @Test
     fun prebuiltLaunchWrapperAndStripAnsiWorkAsExpected() {
         assertEquals(
-            "echo $$ > \"\$1\"; shift; if command -v nice >/dev/null 2>&1; then exec nice -n 10 \"\$@\"; else exec \"\$@\"; fi",
+            "echo $$ > \"\$1\"; shift; exec \"\$@\"",
             PrebuiltNodeProcess.LAUNCH_WRAPPER_SCRIPT,
         )
-        assertTrue(PrebuiltNodeProcess.LAUNCH_WRAPPER_SCRIPT.contains("exec nice -n 10"))
+        assertFalse(PrebuiltNodeProcess.LAUNCH_WRAPPER_SCRIPT.contains("nice"))
         assertEquals("plain log line", PrebuiltNodeProcess.stripAnsi("plain log line"))
         assertEquals("WARN hello", PrebuiltNodeProcess.stripAnsi("\u001B[33mWARN\u001B[0m hello"))
     }

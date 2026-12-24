@@ -24,7 +24,7 @@ internal object ConfigToml {
     const val MAX_BLOCKING_THREADS_KEY = "max_blocking_threads"
     const val MAX_HOSTING_DISK_KEY = "max-hosting-disk"
     const val MOBILE_DEFAULT_LOG_LEVEL = "warn"
-    const val MOBILE_DEFAULT_BLOCKING_THREADS = 2
+    const val MOBILE_DEFAULT_BLOCKING_THREADS = 4
     const val MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES = 1024L * 1024L * 1024L
     const val TELEMETRY_ENABLED_KEY = "telemetry-enabled"
     const val TELEMETRY_PROMPTED_KEY = "telemetry-prompted"
@@ -298,9 +298,9 @@ internal object ConfigToml {
     }
 
     /**
-     * One-time upgrade helper for existing phones migrating from the old
-     * desktop-oriented defaults (`log_level = "info"`, `max_blocking_threads = 4`,
-     * unset 5 GiB `max-hosting-disk`). Custom operator overrides are kept intact.
+     * One-time upgrade helper for phones migrating from older defaults
+     * (`log_level = "info"`, unset 5 GiB `max-hosting-disk`, or the brief
+     * `max_blocking_threads = 2` experiment). Custom operator overrides are kept.
      */
     fun migrateMobileCpuDefaults(text: String): String {
         var updated = text
@@ -312,7 +312,7 @@ internal object ConfigToml {
         }
         val currentThreads = parseInt(updated, MAX_BLOCKING_THREADS_KEY)
             ?: parseInt(updated, "max-blocking-threads")
-        if (currentThreads == null || currentThreads == 4) {
+        if (currentThreads == null || currentThreads < MOBILE_DEFAULT_BLOCKING_THREADS) {
             updated = upsertInt(updated, MAX_BLOCKING_THREADS_KEY, MOBILE_DEFAULT_BLOCKING_THREADS)
         }
         val currentHostingDisk = parseLong(updated, MAX_HOSTING_DISK_KEY)
