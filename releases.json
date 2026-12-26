@@ -1,0 +1,30 @@
+{
+  "app": {
+    "beta": {
+      "prerelease": false,
+      "tag": "v1.0.0",
+      "url": "https://github.com/HostFat/freenet-android-node/releases/tag/v1.0.0",
+      "version": "1.0.0"
+    },
+    "stable": {
+      "prerelease": false,
+      "tag": "v1.0.0",
+      "url": "https://github.com/HostFat/freenet-android-node/releases/tag/v1.0.0",
+      "version": "1.0.0"
+    }
+  },
+  "core": {
+    "beta": {
+      "prerelease": false,
+      "tag": "v1.0.0",
+      "url": "https://github.com/freenet/freenet-core/releases/tag/v1.0.0",
+      "version": "1.0.0"
+    },
+    "stable": {
+      "prerelease": false,
+      "tag": "v1.0.0",
+      "url": "https://github.com/freenet/freenet-core/releases/tag/v1.0.0",
+      "version": "1.0.0"
+    }
+  }
+}
