@@ -213,6 +213,22 @@ object NodeRepository {
         reconcileAutomatic(appContext)
     }
 
+    fun setScreenOffBandwidthSaver(context: Context, enabled: Boolean) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setScreenOffBandwidthSaver(appContext, enabled)
+        reconcileAutomatic(appContext)
+    }
+
+    fun setScreenOffAutoPauseMinutes(context: Context, minutes: Int) {
+        val appContext = context.applicationContext
+        NodePolicyRepository.setScreenOffAutoPauseMinutes(appContext, minutes)
+        reconcileAutomatic(appContext)
+    }
+
+    fun setVerboseCoreLogs(context: Context, enabled: Boolean) {
+        NodePolicyRepository.setVerboseCoreLogs(context.applicationContext, enabled)
+    }
+
     fun setAutoStartOnLink(context: Context, enabled: Boolean) {
         NodePolicyRepository.setAutoStartOnLink(context.applicationContext, enabled)
     }
@@ -531,6 +547,7 @@ internal fun androidNodeConfigJson(
     udpPortMode: UdpPortMode = UdpPortMode.Random,
     udpPort: Int = UdpPorts.Default,
     uploadCapBytesPerSec: Long? = null,
+    verboseCoreLogs: Boolean = false,
 ): String {
     val persistentRoot = File(context.filesDir, "freenet")
     val config = JSONObject()
@@ -555,6 +572,7 @@ internal fun androidNodeConfigJson(
         .put("maxConnections", maxConnections)
         .put("udpPortMode", udpPortMode.name.lowercase())
         .put("udpPort", udpPort)
+        .put("verboseCoreLogs", verboseCoreLogs)
     if (uploadCapBytesPerSec != null && uploadCapBytesPerSec > 0L) {
         config.put("uploadCapBytesPerSec", BandwidthLimits.coerce(uploadCapBytesPerSec))
     }

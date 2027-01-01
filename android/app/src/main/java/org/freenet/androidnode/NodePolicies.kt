@@ -34,8 +34,11 @@ internal object UdpPorts {
 internal object ConnectionLimits {
     const val Floor = 1
     const val Ceiling = 2000
-    const val DefaultMin = 10
-    const val DefaultMax = 10
+    const val DefaultMin = 6
+    const val DefaultMax = 12
+
+    fun hasHigherThanRecommended(min: Int, max: Int): Boolean =
+        min > DefaultMin || max > DefaultMax
 
     fun coerce(value: Int): Int = value.coerceIn(Floor, Ceiling)
 
@@ -110,6 +113,22 @@ internal fun shouldDeferUnvalidatedNetworkDrop(
     networkChanged: Boolean,
     current: ConnectivitySnapshot,
 ): Boolean = networkChanged && (!current.available || !current.validated)
+
+/**
+ * Brief cellular/Wi-Fi validation or availability blips (e.g. 5-15s 4G signal
+ * dips on the same interface) should not tear down and restart a running node
+ * immediately. Defer policy teardown for a short grace period so the node
+ * rides through transient glitches without restarting.
+ */
+internal fun shouldDeferTransientNetworkLoss(
+    previous: ConnectivitySnapshot?,
+    current: ConnectivitySnapshot,
+    nodeActive: Boolean,
+): Boolean {
+    if (!nodeActive || previous == null) return false
+    if (current.available && current.validated) return false
+    return previous.available && previous.validated
+}
 
 /**
  * When a prebuilt connectivity restart has been scheduled for a network switch,
@@ -277,6 +296,9 @@ data class NodePolicyState(
     val scheduleConnectedSinceEpochMs: Long = 0L,
     val minBatteryPercent: Int = BatteryLimits.DefaultMinPercent,
     val pauseOnHot: Boolean = true,
+    val screenOffBandwidthSaver: Boolean = ScreenPowerLimits.DefaultBandwidthSaverEnabled,
+    val screenOffAutoPauseMinutes: Int = ScreenPowerLimits.DefaultAutoPauseMinutes,
+    val verboseCoreLogs: Boolean = false,
     val autoStartOnLink: Boolean = true,
 ) {
     val automatic: Boolean
@@ -351,6 +373,9 @@ object NodePolicyRepository {
     private const val SCHEDULE_CONNECTED_SINCE_KEY = "schedule_connected_since_ms"
     private const val MIN_BATTERY_PERCENT_KEY = "min_battery_percent"
     private const val PAUSE_ON_HOT_KEY = "pause_on_hot"
+    private const val SCREEN_OFF_BANDWIDTH_SAVER_KEY = "screen_off_bandwidth_saver"
+    private const val SCREEN_OFF_AUTO_PAUSE_MINUTES_KEY = "screen_off_auto_pause_minutes"
+    private const val VERBOSE_CORE_LOGS_KEY = "verbose_core_logs"
     private const val AUTO_START_ON_LINK_KEY = "auto_start_on_link"
 
     private val lock = Any()
@@ -449,6 +474,17 @@ object NodePolicyRepository {
                 preferences.getInt(MIN_BATTERY_PERCENT_KEY, BatteryLimits.DefaultMinPercent),
             ),
             pauseOnHot = preferences.getBoolean(PAUSE_ON_HOT_KEY, true),
+            screenOffBandwidthSaver = preferences.getBoolean(
+                SCREEN_OFF_BANDWIDTH_SAVER_KEY,
+                ScreenPowerLimits.DefaultBandwidthSaverEnabled,
+            ),
+            screenOffAutoPauseMinutes = ScreenPowerLimits.sanitizeAutoPauseMinutes(
+                preferences.getInt(
+                    SCREEN_OFF_AUTO_PAUSE_MINUTES_KEY,
+                    ScreenPowerLimits.DefaultAutoPauseMinutes,
+                ),
+            ),
+            verboseCoreLogs = preferences.getBoolean(VERBOSE_CORE_LOGS_KEY, false),
             autoStartOnLink = preferences.getBoolean(AUTO_START_ON_LINK_KEY, true),
         )
         initialized = true
@@ -642,6 +678,19 @@ object NodePolicyRepository {
         updateLocked(context) { it.copy(pauseOnHot = enabled) }
     }
 
+    fun setScreenOffBandwidthSaver(context: Context, enabled: Boolean) {
+        updateLocked(context) { it.copy(screenOffBandwidthSaver = enabled) }
+    }
+
+    fun setScreenOffAutoPauseMinutes(context: Context, minutes: Int) {
+        val sanitized = ScreenPowerLimits.sanitizeAutoPauseMinutes(minutes)
+        updateLocked(context) { it.copy(screenOffAutoPauseMinutes = sanitized) }
+    }
+
+    fun setVerboseCoreLogs(context: Context, enabled: Boolean) {
+        updateLocked(context) { it.copy(verboseCoreLogs = enabled) }
+    }
+
     fun setAutoStartOnLink(context: Context, enabled: Boolean) {
         updateLocked(context) { it.copy(autoStartOnLink = enabled) }
     }
@@ -708,10 +757,58 @@ object NodePolicyRepository {
             .putLong(SCHEDULE_CONNECTED_SINCE_KEY, next.scheduleConnectedSinceEpochMs)
             .putInt(MIN_BATTERY_PERCENT_KEY, next.minBatteryPercent)
             .putBoolean(PAUSE_ON_HOT_KEY, next.pauseOnHot)
+            .putBoolean(SCREEN_OFF_BANDWIDTH_SAVER_KEY, next.screenOffBandwidthSaver)
+            .putInt(SCREEN_OFF_AUTO_PAUSE_MINUTES_KEY, next.screenOffAutoPauseMinutes)
+            .putBoolean(VERBOSE_CORE_LOGS_KEY, next.verboseCoreLogs)
             .putBoolean(AUTO_START_ON_LINK_KEY, next.autoStartOnLink)
             .apply()
         mutableState.value = next
     }
 
     private const val LAST_UP_WRITE_INTERVAL_MS = 60_000L
+}
+
+/**
+ * One-time recommendation shown only to users who already had the app
+ * installed before the 6/12 mobile connection-limit update AND currently have
+ * higher limits configured. Never shown on fresh installs and never repeated.
+ */
+internal object ConnectionLimitsRecommendation {
+    private const val PREFS = "connection_limits_recommendation"
+    private const val SEEN_KEY = "seen_mobile_6_12_v1"
+
+    internal fun shouldOffer(
+        alreadySeen: Boolean,
+        isExistingInstall: Boolean,
+        minConnections: Int,
+        maxConnections: Int,
+    ): Boolean =
+        !alreadySeen &&
+            isExistingInstall &&
+            ConnectionLimits.hasHigherThanRecommended(minConnections, maxConnections)
+
+    fun pendingLimits(
+        context: Context,
+        minConnections: Int,
+        maxConnections: Int,
+    ): Pair<Int, Int>? {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val alreadySeen = prefs.getBoolean(SEEN_KEY, false)
+        if (alreadySeen) return null
+        val isExistingInstall = AlphaDisclaimerAcceptance.isAccepted(context)
+        if (shouldOffer(alreadySeen = false, isExistingInstall, minConnections, maxConnections)) {
+            return minConnections to maxConnections
+        }
+        // Fresh installs (or existing installs already at or below 6/12) are
+        // marked seen immediately so the prompt never triggers later.
+        markSeen(context)
+        return null
+    }
+
+    fun markSeen(context: Context) {
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(SEEN_KEY, true)
+            .apply()
+    }
 }

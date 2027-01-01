@@ -35,8 +35,11 @@ internal object PrebuiltNodeProcess {
     private const val TELEMETRY_HOST = "telemetry.freenet.org"
     private const val TELEMETRY_PORT = "4318"
     private const val TELEMETRY_RESOLVED_ENDPOINT_KEY = "prebuilt_telemetry_resolved_endpoint"
-    private const val MOBILE_CPU_DEFAULTS_MIGRATED_KEY = "prebuilt_mobile_cpu_defaults_v2"
+    private const val MOBILE_CPU_DEFAULTS_MIGRATED_KEY = "prebuilt_mobile_cpu_defaults_v3"
     internal const val LAUNCH_WRAPPER_SCRIPT = "echo $$ > \"\$1\"; shift; exec \"\$@\""
+
+    internal fun resolveRustLogLevel(verboseCoreLogs: Boolean): String =
+        if (verboseCoreLogs) "info" else "warn"
     private val GATEWAY_KEY = Regex("""public[_-]key\s*=\s*"[^"]+"""")
 
     private val lock = Any()
@@ -136,6 +139,8 @@ internal object PrebuiltNodeProcess {
         val minConnections = config.optInt("minConnections", ConnectionLimits.DefaultMin)
         val maxConnections = config.optInt("maxConnections", ConnectionLimits.DefaultMax)
         val uploadCapBytesPerSec = config.optLong("uploadCapBytesPerSec", 0L).takeIf { it > 0L }
+        val verboseCoreLogs = config.optBoolean("verboseCoreLogs", false)
+        val rustLogLevel = resolveRustLogLevel(verboseCoreLogs)
         val configFile = File(configDir, "config.toml")
         val runtimePrefs = context.getSharedPreferences(
             NodeBackup.PREFS,
@@ -193,7 +198,10 @@ internal object PrebuiltNodeProcess {
                 val migrated = ConfigToml.migrateMobileCpuDefaults(before)
                 if (migrated != before) {
                     configFile.writeText(migrated)
-                    appendInfoLog("applied mobile CPU defaults (log_level=warn, blocking_threads=4, max-hosting-disk=1GiB)")
+                    appendInfoLog(
+                        "applied mobile CPU defaults " +
+                            "(log_level=warn, blocking_threads=4, max-hosting-disk=256MiB, module-cache=128MiB)",
+                    )
                 }
             }
         }
@@ -325,9 +333,10 @@ internal object PrebuiltNodeProcess {
             put("XDG_DATA_HOME", File(context.filesDir, "freenet").absolutePath)
             put("XDG_CACHE_HOME", context.cacheDir.absolutePath)
             put("TMPDIR", context.cacheDir.absolutePath)
+            put("RUST_LOG", rustLogLevel)
         }
 
-        appendInfoLog("starting process: ${arguments.joinToString(" ")}")
+        appendInfoLog("starting process (RUST_LOG=$rustLogLevel): ${arguments.joinToString(" ")}")
         val started = synchronized(processLock) {
             if (stopRequested || lifecycleGen.get() != myGen) {
                 appendInfoLog("start cancelled before spawning process")
@@ -750,6 +759,7 @@ internal object PrebuiltNodeProcess {
         }
         appendLine("${ConfigToml.MAX_BLOCKING_THREADS_KEY} = ${ConfigToml.MOBILE_DEFAULT_BLOCKING_THREADS}")
         appendLine("${ConfigToml.MAX_HOSTING_DISK_KEY} = ${ConfigToml.MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES}")
+        appendLine("${ConfigToml.MODULE_CACHE_BUDGET_KEY} = ${ConfigToml.MOBILE_DEFAULT_MODULE_CACHE_BUDGET_BYTES}")
         appendLine("config_dir = \"${configDir.absolutePath}\"")
         appendLine("data_dir = \"${dataDir.absolutePath}\"")
         appendLine("log_dir = \"${logDir.absolutePath}\"")
@@ -763,6 +773,13 @@ internal object PrebuiltNodeProcess {
 
     fun isWebsocketPortBusy(port: Int = synchronized(lock) { websocketPort }): Boolean =
         portIsListening(port)
+
+    fun currentPid(): Int? {
+        val (current, currentPidFile) = synchronized(lock) { process to pidFile }
+        if (current == null || !current.isAlive) return null
+        val pid = readPidFromFile(currentPidFile) ?: extractProcessPid(current)
+        return pid?.takeIf { it > 0 && it != android.os.Process.myPid() }
+    }
 
     fun killOrphan(context: Context) {
         synchronized(processLock) {

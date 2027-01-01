@@ -36,6 +36,7 @@ internal sealed class PendingRestart {
     data object ConfigFile : PendingRestart()
     data object UdpPort : PendingRestart()
     data object Identity : PendingRestart()
+    data object LogLevel : PendingRestart()
 }
 
 @Composable
@@ -130,6 +131,7 @@ internal fun RestartPromptDialog(
                     PendingRestart.ConfigFile -> stringResource(R.string.restart_config_message)
                     PendingRestart.UdpPort -> stringResource(R.string.restart_udp_port_message)
                     PendingRestart.Identity -> stringResource(R.string.restart_identity_message)
+                    PendingRestart.LogLevel -> stringResource(R.string.restart_verbose_logs_message)
                 },
             )
         },
@@ -274,6 +276,46 @@ internal fun ExternalGuideDialog(onConfirm: () -> Unit, onDismiss: () -> Unit) {
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text(stringResource(R.string.external_guide_cancel))
+            }
+        },
+    )
+}
+
+@Composable
+internal fun ConnectionLimitsRecommendDialog(
+    currentMin: Int,
+    currentMax: Int,
+    onApply: () -> Unit,
+    onKeep: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onKeep,
+        title = { Text(stringResource(R.string.conn_limits_recommend_title)) },
+        text = {
+            Text(
+                stringResource(
+                    R.string.conn_limits_recommend_body,
+                    currentMin,
+                    currentMax,
+                    ConnectionLimits.DefaultMin,
+                    ConnectionLimits.DefaultMax,
+                ),
+            )
+        },
+        confirmButton = {
+            Button(onClick = onApply) {
+                Text(
+                    stringResource(
+                        R.string.conn_limits_recommend_apply,
+                        ConnectionLimits.DefaultMin,
+                        ConnectionLimits.DefaultMax,
+                    ),
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onKeep) {
+                Text(stringResource(R.string.conn_limits_recommend_keep))
             }
         },
     )

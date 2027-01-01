@@ -23,9 +23,12 @@ internal object ConfigToml {
     const val LOG_LEVEL_KEY = "log_level"
     const val MAX_BLOCKING_THREADS_KEY = "max_blocking_threads"
     const val MAX_HOSTING_DISK_KEY = "max-hosting-disk"
+    const val MODULE_CACHE_BUDGET_KEY = "module-cache-budget-bytes"
     const val MOBILE_DEFAULT_LOG_LEVEL = "warn"
     const val MOBILE_DEFAULT_BLOCKING_THREADS = 4
-    const val MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES = 1024L * 1024L * 1024L
+    const val LEGACY_MOBILE_MAX_HOSTING_DISK_BYTES = 1024L * 1024L * 1024L
+    const val MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES = 256L * 1024L * 1024L
+    const val MOBILE_DEFAULT_MODULE_CACHE_BUDGET_BYTES = 128L * 1024L * 1024L
     const val TELEMETRY_ENABLED_KEY = "telemetry-enabled"
     const val TELEMETRY_PROMPTED_KEY = "telemetry-prompted"
     const val TELEMETRY_ENDPOINT_KEY = "telemetry-endpoint"
@@ -299,8 +302,9 @@ internal object ConfigToml {
 
     /**
      * One-time upgrade helper for phones migrating from older defaults
-     * (`log_level = "info"`, unset 5 GiB `max-hosting-disk`, or the brief
-     * `max_blocking_threads = 2` experiment). Custom operator overrides are kept.
+     * (`log_level = "info"`, unset or 1 GiB `max-hosting-disk`, unset 64 MiB
+     * `module-cache-budget-bytes`, or the brief `max_blocking_threads = 2`
+     * experiment). Custom operator overrides are kept.
      */
     fun migrateMobileCpuDefaults(text: String): String {
         var updated = text
@@ -317,8 +321,17 @@ internal object ConfigToml {
         }
         val currentHostingDisk = parseLong(updated, MAX_HOSTING_DISK_KEY)
             ?: parseLong(updated, "max_hosting_disk")
-        if (currentHostingDisk == null) {
+        if (currentHostingDisk == null || currentHostingDisk == LEGACY_MOBILE_MAX_HOSTING_DISK_BYTES) {
             updated = upsertLong(updated, MAX_HOSTING_DISK_KEY, MOBILE_DEFAULT_MAX_HOSTING_DISK_BYTES)
+        }
+        val currentModuleCache = parseLong(updated, MODULE_CACHE_BUDGET_KEY)
+            ?: parseLong(updated, "module_cache_budget_bytes")
+        if (currentModuleCache == null) {
+            updated = upsertLong(
+                updated,
+                MODULE_CACHE_BUDGET_KEY,
+                MOBILE_DEFAULT_MODULE_CACHE_BUDGET_BYTES,
+            )
         }
         return updated
     }

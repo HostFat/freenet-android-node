@@ -253,4 +253,107 @@ class DeviceHealthAndUsageTest {
             tmp.deleteRecursively()
         }
     }
+
+    @Test
+    fun screenPowerLimitsThrottleOnlyOnBatteryAndRespectLowerExistingCap() {
+        assertEquals(
+            64_000L,
+            ScreenPowerLimits.effectiveUploadCap(
+                baseCapBytesPerSec = 1_000_000L,
+                screenOffThrottleActive = true,
+                isCharging = false,
+                saverEnabled = true,
+            ),
+        )
+        assertEquals(
+            64_000L,
+            ScreenPowerLimits.effectiveUploadCap(
+                baseCapBytesPerSec = null,
+                screenOffThrottleActive = true,
+                isCharging = false,
+                saverEnabled = true,
+            ),
+        )
+        assertEquals(
+            32_000L,
+            ScreenPowerLimits.effectiveUploadCap(
+                baseCapBytesPerSec = 32_000L,
+                screenOffThrottleActive = true,
+                isCharging = false,
+                saverEnabled = true,
+            ),
+        )
+        assertEquals(
+            1_000_000L,
+            ScreenPowerLimits.effectiveUploadCap(
+                baseCapBytesPerSec = 1_000_000L,
+                screenOffThrottleActive = true,
+                isCharging = true,
+                saverEnabled = true,
+            ),
+        )
+        assertEquals(
+            1_000_000L,
+            ScreenPowerLimits.effectiveUploadCap(
+                baseCapBytesPerSec = 1_000_000L,
+                screenOffThrottleActive = true,
+                isCharging = false,
+                saverEnabled = false,
+            ),
+        )
+        assertEquals("Off", ScreenPowerLimits.autoPauseOptionLabel(0))
+        assertEquals("15m", ScreenPowerLimits.autoPauseOptionLabel(15))
+        assertEquals(30, ScreenPowerLimits.sanitizeAutoPauseMinutes(30))
+        assertEquals(0, ScreenPowerLimits.sanitizeAutoPauseMinutes(-5))
+    }
+
+    @Test
+    fun processCpuMonitorParsesProcStatRssAndFormatsTelemetry() {
+        val statLine = "12345 (libfreenet (1)) S 1 12345 12345 0 -1 4194304 100 0 0 0 450 150 0 0 20 0 12 0 99999"
+        assertEquals(600L, ProcessCpuMonitor.parseProcStatTicks(statLine))
+        assertNull(ProcessCpuMonitor.parseProcStatTicks("malformed"))
+
+        val statusText = """
+            Name:	libfreenet.so
+            State:	S (sleeping)
+            VmSize:	512000 kB
+            VmRSS:	120832 kB
+            Threads:	14
+        """.trimIndent()
+        assertEquals(120832L, ProcessCpuMonitor.parseVmRssKb(statusText))
+
+        assertEquals(
+            15.0,
+            ProcessCpuMonitor.computeCpuPercent(deltaTicks = 150L, deltaWallMs = 10_000L, ticksPerSecond = 100L),
+            0.001,
+        )
+        assertEquals(
+            0.0,
+            ProcessCpuMonitor.computeCpuPercent(deltaTicks = -5L, deltaWallMs = 10_000L, ticksPerSecond = 100L),
+            0.001,
+        )
+
+        val line = ProcessCpuMonitor.formatTelemetryLine(
+            nodePid = 12345,
+            nodeCpuPercent = 14.24,
+            nodeRssKb = 120832L,
+            appCpuPercent = 0.5,
+            appRssKb = 94208L,
+            peers = 8,
+            screenInteractive = false,
+            isCharging = false,
+            effectiveUploadCapBytesPerSec = 64_000L,
+        )
+        assertTrue(line.contains("node=14.2%"))
+        assertTrue(line.contains("pid=12345"))
+        assertTrue(line.contains("rss=118MB"))
+        assertTrue(line.contains("app=0.5%"))
+        assertTrue(line.contains("peers=8"))
+        assertTrue(line.contains("screen=off"))
+        assertTrue(line.contains("charging=false"))
+        assertTrue(line.contains("cap=64 KB/s"))
+
+        assertEquals("warn", PrebuiltNodeProcess.resolveRustLogLevel(verboseCoreLogs = false))
+        assertEquals("info", PrebuiltNodeProcess.resolveRustLogLevel(verboseCoreLogs = true))
+    }
 }

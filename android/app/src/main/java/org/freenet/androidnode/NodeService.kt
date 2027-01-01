@@ -49,11 +49,23 @@ class NodeService : Service() {
     @Volatile
     private var pausedForThermal = false
     @Volatile
+    private var screenInteractive = true
+    @Volatile
+    private var screenOffThrottleActive = false
+    @Volatile
+    private var pausedForScreenOff = false
+    private var screenOffThrottleJob: Job? = null
+    private var screenOffPauseJob: Job? = null
+    private var transientLossGraceJob: Job? = null
+    private val cpuMonitor = ProcessCpuMonitor()
+    @Volatile
     private var lastTrafficSent: Long = 0L
     @Volatile
     private var lastTrafficReceived: Long = 0L
     @Volatile
     private var lastConnectivity: ConnectivitySnapshot? = null
+    @Volatile
+    private var lastValidatedSnapshot: ConnectivitySnapshot? = null
     private var connectivityRestartJob: Job? = null
     private var statusJob: Job? = null
     private var watchdogJob: Job? = null
@@ -107,6 +119,9 @@ class NodeService : Service() {
                         status == BatteryManager.BATTERY_STATUS_FULL
                     val previousCharging = lastChargingState
                     lastChargingState = charging
+                    if (previousCharging != charging) {
+                        handleChargingStateChanged(charging)
+                    }
                     val policy = NodePolicyRepository.state.value
                     if (!policy.automatic) return
                     val lowNow = BatteryLimits.isLowBattery(
@@ -118,7 +133,7 @@ class NodeService : Service() {
                     if (previousCharging != charging || lowNow != pausedForBattery) {
                         serviceScope.launch {
                             lifecycleMutex.withLock {
-                                reconcilePolicy(latestStartId, explicitStart = false)
+                                reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
                             }
                         }
                     }
@@ -128,10 +143,39 @@ class NodeService : Service() {
                 BatteryManager.ACTION_CHARGING,
                 BatteryManager.ACTION_DISCHARGING,
                 -> {
-                    lastChargingState = batteryManager.isCharging
+                    val charging = batteryManager.isCharging
+                    val previousCharging = lastChargingState
+                    lastChargingState = charging
+                    if (previousCharging != charging) {
+                        handleChargingStateChanged(charging)
+                    }
                     serviceScope.launch {
                         lifecycleMutex.withLock {
-                            reconcilePolicy(latestStartId, explicitStart = false)
+                            reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    screenInteractive = false
+                    refreshScreenOffTimers()
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    screenInteractive = true
+                    val shouldReconcile = screenOffThrottleActive || pausedForScreenOff
+                    cancelScreenOffTimers(clearState = true)
+                    if (shouldReconcile && !userRequestedShutdown) {
+                        ServiceEventLog.record("screen on: restoring normal node state")
+                        serviceScope.launch {
+                            lifecycleMutex.withLock {
+                                reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                            }
                         }
                     }
                 }
@@ -155,6 +199,7 @@ class NodeService : Service() {
         foregroundStarted = true
         batteryManager = getSystemService(BatteryManager::class.java)
         powerManager = getSystemService(PowerManager::class.java)
+        screenInteractive = powerManager?.isInteractive ?: true
         lastChargingState = batteryManager.isCharging
         lastBatteryPercent = readBatteryPercent()
         lastThermalStatus = BatteryLimits.currentThermalStatus(powerManager)
@@ -202,6 +247,16 @@ class NodeService : Service() {
             @Suppress("UnspecifiedRegisterReceiverFlag")
             registerReceiver(powerReceiver, powerFilter)
         }
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(screenReceiver, screenFilter, RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("UnspecifiedRegisterReceiverFlag")
+            registerReceiver(screenReceiver, screenFilter)
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -218,6 +273,8 @@ class NodeService : Service() {
                 NodePolicyRepository.setSuspended(this, false)
                 userRequestedShutdown = false
                 manualSessionActive = true
+                screenInteractive = powerManager?.isInteractive ?: true
+                cancelScreenOffTimers(clearState = true)
                 crashRestartAttempt = 0
                 crashRestartJob?.cancel()
                 crashRestartJob = null
@@ -234,7 +291,9 @@ class NodeService : Service() {
             ACTION_RECONCILE_POLICY -> {
                 startForegroundController("Evaluating node policies")
                 serviceScope.launch {
-                    lifecycleMutex.withLock { reconcilePolicy(startId, explicitStart = false) }
+                    lifecycleMutex.withLock {
+                        reconcilePolicy(startId, explicitStart = manualSessionActive)
+                    }
                 }
             }
 
@@ -242,6 +301,9 @@ class NodeService : Service() {
                 lifecycleMutex.withLock {
                     userRequestedShutdown = true
                     manualSessionActive = false
+                    cancelScreenOffTimers(clearState = true)
+                    transientLossGraceJob?.cancel()
+                    transientLossGraceJob = null
                     crashRestartJob?.cancel()
                     crashRestartJob = null
                     gatewayRetryJob?.cancel()
@@ -269,6 +331,8 @@ class NodeService : Service() {
                 NodePolicyRepository.setSuspended(this, false)
                 userRequestedShutdown = false
                 manualSessionActive = true
+                screenInteractive = powerManager?.isInteractive ?: true
+                cancelScreenOffTimers(clearState = true)
                 crashRestartAttempt = 0
                 crashRestartJob?.cancel()
                 crashRestartJob = null
@@ -322,6 +386,10 @@ class NodeService : Service() {
         connectivityMonitor.unregister()
         connectivityChannel.close()
         runCatching { unregisterReceiver(powerReceiver) }
+        runCatching { unregisterReceiver(screenReceiver) }
+        cancelScreenOffTimers(clearState = true)
+        transientLossGraceJob?.cancel()
+        transientLossGraceJob = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val listener = thermalListener as? PowerManager.OnThermalStatusChangedListener
             if (listener != null) {
@@ -475,6 +543,27 @@ class NodeService : Service() {
             }
 
             val isCharging = lastChargingState ?: batteryManager.isCharging
+            refreshScreenOffTimers()
+            val screenOffPaused = !screenInteractive &&
+                !isCharging &&
+                policy.screenOffAutoPauseMinutes > 0 &&
+                pausedForScreenOff &&
+                (policy.automatic || manualSessionActive)
+            if (screenOffPaused) {
+                val reason = ScreenPowerLimits.screenOffPauseReason(policy.screenOffAutoPauseMinutes)
+                if (active) {
+                    shutDownNode(
+                        startId,
+                        paused = true,
+                        keepController = true,
+                        waitingDetail = reason,
+                    )
+                } else {
+                    publishControllerState(reason, paused = true)
+                }
+                return
+            }
+
             if (policy.automatic && !policy.powerEligible(isCharging)) {
                 pausedForBattery = false
                 pausedForThermal = false
@@ -596,14 +685,118 @@ class NodeService : Service() {
         }
     }
 
+    private fun handleChargingStateChanged(charging: Boolean) {
+        if (charging) {
+            val wasThrottledOrPaused = screenOffThrottleActive || pausedForScreenOff
+            cancelScreenOffTimers(clearState = true)
+            if (wasThrottledOrPaused && !userRequestedShutdown) {
+                ServiceEventLog.record("charging started: restoring normal node state")
+                serviceScope.launch {
+                    lifecycleMutex.withLock {
+                        reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                    }
+                }
+            }
+        } else {
+            refreshScreenOffTimers()
+        }
+    }
+
+    private fun cancelScreenOffTimers(clearState: Boolean) {
+        screenOffThrottleJob?.cancel()
+        screenOffThrottleJob = null
+        screenOffPauseJob?.cancel()
+        screenOffPauseJob = null
+        if (clearState) {
+            screenOffThrottleActive = false
+            pausedForScreenOff = false
+        }
+    }
+
+    private fun refreshScreenOffTimers() {
+        val policy = NodePolicyRepository.state.value
+        val isCharging = lastChargingState ?: batteryManager.isCharging
+        if (screenInteractive || isCharging || userRequestedShutdown) {
+            cancelScreenOffTimers(clearState = true)
+            return
+        }
+        if (!policy.screenOffBandwidthSaver) {
+            screenOffThrottleJob?.cancel()
+            screenOffThrottleJob = null
+            screenOffThrottleActive = false
+        } else if (!screenOffThrottleActive && screenOffThrottleJob?.isActive != true) {
+            screenOffThrottleJob = serviceScope.launch {
+                delay(ScreenPowerLimits.ThrottleDelayMs)
+                val currentPolicy = NodePolicyRepository.state.value
+                val chargingNow = lastChargingState ?: batteryManager.isCharging
+                if (
+                    !screenInteractive &&
+                    !chargingNow &&
+                    currentPolicy.screenOffBandwidthSaver &&
+                    !userRequestedShutdown
+                ) {
+                    screenOffThrottleActive = true
+                    ServiceEventLog.record(
+                        "screen-off saver active: throttling upload cap to " +
+                            BandwidthLimits.formatSpeed(ScreenPowerLimits.ThrottleUploadCapBytesPerSec),
+                    )
+                    lifecycleMutex.withLock {
+                        reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                    }
+                }
+            }
+        }
+        val pauseMinutes = policy.screenOffAutoPauseMinutes
+        if (pauseMinutes <= 0) {
+            screenOffPauseJob?.cancel()
+            screenOffPauseJob = null
+            pausedForScreenOff = false
+        } else if (!pausedForScreenOff && screenOffPauseJob?.isActive != true) {
+            screenOffPauseJob = serviceScope.launch {
+                delay(pauseMinutes * 60_000L)
+                val currentPolicy = NodePolicyRepository.state.value
+                val chargingNow = lastChargingState ?: batteryManager.isCharging
+                if (
+                    !screenInteractive &&
+                    !chargingNow &&
+                    currentPolicy.screenOffAutoPauseMinutes > 0 &&
+                    !userRequestedShutdown
+                ) {
+                    pausedForScreenOff = true
+                    ServiceEventLog.record(
+                        "screen-off auto-pause triggered after ${currentPolicy.screenOffAutoPauseMinutes}m",
+                    )
+                    lifecycleMutex.withLock {
+                        reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun computeEffectiveUploadCap(
+        policy: NodePolicyState,
+        connectivity: ConnectivitySnapshot,
+    ): Long? {
+        val baseCap = policy.activeBandwidthProfile(connectivity).uploadCapBytesPerSec
+        val isCharging = lastChargingState ?: batteryManager.isCharging
+        return ScreenPowerLimits.effectiveUploadCap(
+            baseCapBytesPerSec = baseCap,
+            screenOffThrottleActive = screenOffThrottleActive,
+            isCharging = isCharging,
+            saverEnabled = policy.screenOffBandwidthSaver,
+        )
+    }
+
     private suspend fun syncLiveBandwidthIfNeeded(
         policy: NodePolicyState,
         connectivity: ConnectivitySnapshot,
     ) {
-        val desiredCap = policy.activeBandwidthProfile(connectivity).uploadCapBytesPerSec
+        val baseCap = policy.activeBandwidthProfile(connectivity).uploadCapBytesPerSec
+        val desiredCap = computeEffectiveUploadCap(policy, connectivity)
         if (hasAppliedUploadCap && desiredCap == lastAppliedUploadCap) return
         val result = withContext(Dispatchers.IO) {
-            ConfigToml.syncBandwidthLimitToFile(this@NodeService, desiredCap)
+            ConfigToml.syncBandwidthLimitToFile(this@NodeService, baseCap)
             BandwidthApi.applyLiveUploadCap(desiredCap)
         }
         if (result.isSuccess) {
@@ -640,9 +833,13 @@ class NodeService : Service() {
                 return
             }
             val activeProfile = policy.activeBandwidthProfile(connectivity)
-            val uploadCap = activeProfile.uploadCapBytesPerSec
-            lastAppliedUploadCap = uploadCap
-            hasAppliedUploadCap = true
+            val baseUploadCap = activeProfile.uploadCapBytesPerSec
+            val effectiveUploadCap = computeEffectiveUploadCap(policy, connectivity)
+            lastAppliedUploadCap = baseUploadCap
+            hasAppliedUploadCap = effectiveUploadCap == baseUploadCap
+            if (connectivity.available && connectivity.validated) {
+                lastValidatedSnapshot = connectivity
+            }
             lastTrafficSent = 0L
             lastTrafficReceived = 0L
             val startedAt = SystemClock.elapsedRealtime()
@@ -669,7 +866,8 @@ class NodeService : Service() {
                     policy.maxConnections,
                     policy.udpPortMode,
                     policy.udpPort,
-                    uploadCapBytesPerSec = uploadCap,
+                    uploadCapBytesPerSec = baseUploadCap,
+                    verboseCoreLogs = policy.verboseCoreLogs,
                 )
                 NodeBackend.appendInfoLog("NodeService starting network node")
                 val result = NodeBackend.startNetwork(this@NodeService, configJson)
@@ -824,14 +1022,14 @@ class NodeService : Service() {
             try {
                 delay(CONNECTIVITY_SETTLE_MS)
                 if (connectivityMonitor.currentSnapshot().let { !it.available || !it.validated }) {
-                    delay(CONNECTIVITY_SETTLE_MS)
+                    delay((TRANSIENT_NETWORK_LOSS_GRACE_MS - CONNECTIVITY_SETTLE_MS).coerceAtLeast(0L))
                 }
                 lifecycleMutex.withLock {
                     if (userRequestedShutdown) return@withLock
                     val latest = connectivityMonitor.currentSnapshot()
                     val policy = NodePolicyRepository.state.value
                     if (!latest.available || !latest.validated) {
-                        ServiceEventLog.record("network not validated after settle; reconciling policy")
+                        ServiceEventLog.record("network not validated after grace; reconciling policy")
                         reconcilePolicy(latestStartId, explicitStart = false)
                         return@withLock
                     }
@@ -858,6 +1056,28 @@ class NodeService : Service() {
         }
     }
 
+    private fun scheduleTransientLossGrace() {
+        if (transientLossGraceJob?.isActive == true) return
+        transientLossGraceJob = serviceScope.launch {
+            try {
+                delay(TRANSIENT_NETWORK_LOSS_GRACE_MS)
+                lifecycleMutex.withLock {
+                    if (userRequestedShutdown) return@withLock
+                    val latest = connectivityMonitor.currentSnapshot()
+                    if (latest.available && latest.validated) return@withLock
+                    ServiceEventLog.record(
+                        "network still unvalidated after ${TRANSIENT_NETWORK_LOSS_GRACE_MS / 1_000}s; reconciling policy",
+                    )
+                    reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                }
+            } finally {
+                if (transientLossGraceJob === coroutineContext[Job]) {
+                    transientLossGraceJob = null
+                }
+            }
+        }
+    }
+
     private suspend fun handleConnectivityChanged(snapshot: ConnectivitySnapshot) {
         val previous = lastConnectivity
         lastConnectivity = snapshot
@@ -869,12 +1089,49 @@ class NodeService : Service() {
         NodeRepository.publishConnectivity(snapshot, response)
         val nodeActive = nativeIsActive()
         val nodeActiveOrStarting = nodeActive || startInProgress || manualSessionActive
+        val priorValidated = lastValidatedSnapshot
+        if (snapshot.available && snapshot.validated) {
+            transientLossGraceJob?.cancel()
+            transientLossGraceJob = null
+            // If we were waiting out a brief offline/unvalidated glitch and the
+            // exact same interface recovered while the node is still alive,
+            // cancel the pending restart and let the node keep running.
+            if (
+                nodeActive &&
+                connectivityRestartJob?.isActive == true &&
+                priorValidated != null &&
+                !shouldRestartForNetworkChange(priorValidated, snapshot, nodeActive = true)
+            ) {
+                connectivityRestartJob?.cancel()
+                connectivityRestartJob = null
+                lastValidatedSnapshot = snapshot
+                ServiceEventLog.record(
+                    "network recovered on same interface (${snapshot.networkType}); skipped restart",
+                )
+                lifecycleMutex.withLock {
+                    reconcilePolicy(latestStartId, explicitStart = manualSessionActive)
+                }
+                return
+            }
+            lastValidatedSnapshot = snapshot
+        }
         val networkChanged = shouldRestartForNetworkChange(previous, snapshot, nodeActiveOrStarting)
         ServiceEventLog.record(
             "network ${previous?.networkType}/${previous?.validated}/${previous?.metered} -> " +
                 "${snapshot.networkType}/${snapshot.validated}/${snapshot.metered} " +
                 "active=$nodeActive starting=$startInProgress restart=$networkChanged",
         )
+        if (BuildConfig.PREBUILT_NODE &&
+            !networkChanged &&
+            !userRequestedShutdown &&
+            shouldDeferTransientNetworkLoss(previous, snapshot, nodeActive)
+        ) {
+            ServiceEventLog.record(
+                "transient validation loss on ${snapshot.networkType}; deferring teardown ${TRANSIENT_NETWORK_LOSS_GRACE_MS / 1_000}s",
+            )
+            scheduleTransientLossGrace()
+            return
+        }
         if (BuildConfig.PREBUILT_NODE &&
             networkChanged &&
             !userRequestedShutdown
@@ -917,10 +1174,14 @@ class NodeService : Service() {
 
     private fun beginStatusUpdates() {
         statusJob?.cancel()
+        cpuMonitor.reset()
         statusJob = serviceScope.launch(Dispatchers.IO) {
             var lastNotificationKey: NotificationKey? = null
             var natTick = 0
             var lastDashboardPoll = 0L
+            var cpuBaselineCaptured = false
+            var cpuSamplesLogged = 0
+            var lastCpuSampleAt = 0L
             while (isActive) {
                 val response = NodeBackend.status().getOrElse {
                     "Status error: ${it.message ?: "unknown error"}"
@@ -951,13 +1212,53 @@ class NodeService : Service() {
                         }
                     }
                     val uiForeground = NodeRepository.uiForeground
-                    val screenInteractive = powerManager?.isInteractive ?: true
+                    val screenInteractiveNow = powerManager?.isInteractive ?: true
+                    screenInteractive = screenInteractiveNow
                     val hasActiveDappAlerts = lastDappWatcherConfigJson != null
                     val (_, dashboardPollIntervalMs) = statusPollIntervals(
                         uiForeground = uiForeground,
-                        screenInteractive = screenInteractive,
+                        screenInteractive = screenInteractiveNow,
                         hasActiveDappAlerts = hasActiveDappAlerts,
                     )
+                    if (!cpuBaselineCaptured) {
+                        cpuMonitor.sampleAndFormat(
+                            nodePid = NodeBackend.currentProcessPid(),
+                            peers = state.peers,
+                            screenInteractive = screenInteractiveNow,
+                            isCharging = lastChargingState ?: batteryManager.isCharging,
+                            effectiveUploadCapBytesPerSec = computeEffectiveUploadCap(
+                                NodePolicyRepository.state.value,
+                                connectivityMonitor.currentSnapshot(),
+                            ),
+                            nowElapsedMs = now,
+                        )
+                        cpuBaselineCaptured = true
+                        lastCpuSampleAt = now
+                    } else {
+                        val cpuInterval = if (cpuSamplesLogged == 0) {
+                            FIRST_CPU_TELEMETRY_DELAY_MS
+                        } else {
+                            CPU_TELEMETRY_INTERVAL_MS
+                        }
+                        if (now - lastCpuSampleAt >= cpuInterval) {
+                            val telemetry = cpuMonitor.sampleAndFormat(
+                                nodePid = NodeBackend.currentProcessPid(),
+                                peers = state.peers,
+                                screenInteractive = screenInteractiveNow,
+                                isCharging = lastChargingState ?: batteryManager.isCharging,
+                                effectiveUploadCapBytesPerSec = computeEffectiveUploadCap(
+                                    NodePolicyRepository.state.value,
+                                    connectivityMonitor.currentSnapshot(),
+                                ),
+                                nowElapsedMs = now,
+                            )
+                            if (telemetry != null) {
+                                ServiceEventLog.record(telemetry)
+                                cpuSamplesLogged += 1
+                            }
+                            lastCpuSampleAt = now
+                        }
+                    }
                     if (BuildConfig.PREBUILT_NODE) {
                         if (now - lastDashboardPoll >= dashboardPollIntervalMs || natTick == 1) {
                             lastDashboardPoll = now
@@ -1378,6 +1679,9 @@ class NodeService : Service() {
                 statusMs to BACKGROUND_DASHBOARD_POLL_INTERVAL_MS
             }
         private const val CONNECTIVITY_SETTLE_MS = 4_000L
+        private const val TRANSIENT_NETWORK_LOSS_GRACE_MS = 20_000L
+        private const val FIRST_CPU_TELEMETRY_DELAY_MS = 60_000L
+        private const val CPU_TELEMETRY_INTERVAL_MS = 5L * 60L * 1_000L
         private const val SHUTDOWN_TIMEOUT_MS = 30_000L
         private const val MAX_CRASH_RESTARTS = 5
         private const val MAX_ISOLATED_RESTARTS = 3

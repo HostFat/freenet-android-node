@@ -84,6 +84,46 @@ internal object BatteryLimits {
     }
 }
 
+internal object ScreenPowerLimits {
+    const val DefaultBandwidthSaverEnabled = true
+    const val ThrottleDelayMs = 2L * 60L * 1000L
+    const val ThrottleUploadCapBytesPerSec = 64_000L
+
+    val AutoPauseOptions = listOf(0, 15, 30, 60)
+    const val DefaultAutoPauseMinutes = 0
+
+    fun sanitizeAutoPauseMinutes(minutes: Int): Int =
+        if (minutes in AutoPauseOptions) minutes else if (minutes <= 0) 0 else minutes.coerceIn(5, 240)
+
+    fun autoPauseOptionLabel(minutes: Int): String =
+        if (minutes <= 0) "Off" else "${minutes}m"
+
+    /**
+     * Applies the screen-off upload cap (64 KB/s) only while on battery and
+     * after the screen-off grace delay has elapsed. Never raises a cap that is
+     * already lower than 64 KB/s.
+     */
+    fun effectiveUploadCap(
+        baseCapBytesPerSec: Long?,
+        screenOffThrottleActive: Boolean,
+        isCharging: Boolean,
+        saverEnabled: Boolean,
+    ): Long? {
+        if (!saverEnabled || !screenOffThrottleActive || isCharging) {
+            return baseCapBytesPerSec
+        }
+        return if (baseCapBytesPerSec == null) {
+            ThrottleUploadCapBytesPerSec
+        } else {
+            minOf(baseCapBytesPerSec, ThrottleUploadCapBytesPerSec)
+        }
+    }
+
+    fun screenOffPauseReason(minutes: Int): String =
+        "The node is paused because the screen has been off for $minutes min on battery. " +
+            "It will resume automatically when you wake the phone."
+}
+
 internal data class DataUsageState(
     val dayKey: String = "",
     val monthKey: String = "",

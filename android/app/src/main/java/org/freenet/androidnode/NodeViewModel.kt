@@ -207,6 +207,18 @@ class NodeViewModel(application: Application) : AndroidViewModel(application) {
         NodeRepository.setPauseOnHot(getApplication(), enabled)
     }
 
+    fun setScreenOffBandwidthSaver(enabled: Boolean) {
+        NodeRepository.setScreenOffBandwidthSaver(getApplication(), enabled)
+    }
+
+    fun setScreenOffAutoPauseMinutes(minutes: Int) {
+        NodeRepository.setScreenOffAutoPauseMinutes(getApplication(), minutes)
+    }
+
+    fun setVerboseCoreLogs(enabled: Boolean) {
+        NodeRepository.setVerboseCoreLogs(getApplication(), enabled)
+    }
+
     fun setAutoStartOnLink(enabled: Boolean) {
         NodeRepository.setAutoStartOnLink(getApplication(), enabled)
     }

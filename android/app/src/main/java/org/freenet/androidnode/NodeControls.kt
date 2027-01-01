@@ -594,12 +594,44 @@ internal fun BatteryProtectionSection(
     onMinBatteryPercent: (Int) -> Unit,
     pauseOnHot: Boolean,
     onPauseOnHot: (Boolean) -> Unit,
+    screenOffBandwidthSaver: Boolean,
+    onScreenOffBandwidthSaver: (Boolean) -> Unit,
+    screenOffAutoPauseMinutes: Int,
+    onScreenOffAutoPauseMinutes: (Int) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             stringResource(R.string.battery_protection_title),
             style = MaterialTheme.typography.titleMedium,
         )
+        SettingsCheckbox(
+            checked = screenOffBandwidthSaver,
+            label = stringResource(R.string.screen_off_saver_label),
+            onCheckedChange = onScreenOffBandwidthSaver,
+        )
+        Text(
+            stringResource(R.string.screen_off_saver_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Text(
+            stringResource(R.string.screen_off_auto_pause_label),
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        CompactChoiceRow(
+            options = ScreenPowerLimits.AutoPauseOptions,
+            selected = if (screenOffAutoPauseMinutes in ScreenPowerLimits.AutoPauseOptions) {
+                screenOffAutoPauseMinutes
+            } else {
+                ScreenPowerLimits.DefaultAutoPauseMinutes
+            },
+            label = ScreenPowerLimits::autoPauseOptionLabel,
+            onSelect = onScreenOffAutoPauseMinutes,
+        )
+        Text(
+            stringResource(R.string.screen_off_auto_pause_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
+        HorizontalDivider()
         Text(
             stringResource(R.string.min_battery_label),
             style = MaterialTheme.typography.bodyMedium,

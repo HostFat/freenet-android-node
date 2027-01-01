@@ -142,6 +142,7 @@ class MainActivity : ComponentActivity() {
                         AlphaDisclaimerDialog(
                             onAccept = {
                                 AlphaDisclaimerAcceptance.accept(this@MainActivity)
+                                ConnectionLimitsRecommendation.markSeen(this@MainActivity)
                                 disclaimerAccepted = true
                             },
                         )
@@ -206,6 +207,15 @@ private fun NodeScreen(
     var showNoEditor by rememberSaveable { mutableStateOf(false) }
     var showExternalGuideConfirm by rememberSaveable { mutableStateOf(false) }
     var changelogLine by remember { mutableStateOf(AppChangelog.pendingLine(context)) }
+    var recommendedLimitsPrompt by remember {
+        mutableStateOf(
+            ConnectionLimitsRecommendation.pendingLimits(
+                context,
+                policyState.minConnections,
+                policyState.maxConnections,
+            ),
+        )
+    }
     var pendingRestart by remember { mutableStateOf<PendingRestart?>(null) }
     var pendingReset by rememberSaveable { mutableStateOf(false) }
     var showCrashDialog by rememberSaveable { mutableStateOf(false) }
@@ -667,6 +677,10 @@ private fun NodeScreen(
                             onMinBatteryPercent = nodeViewModel::setMinBatteryPercent,
                             pauseOnHot = policyState.pauseOnHot,
                             onPauseOnHot = nodeViewModel::setPauseOnHot,
+                            screenOffBandwidthSaver = policyState.screenOffBandwidthSaver,
+                            onScreenOffBandwidthSaver = nodeViewModel::setScreenOffBandwidthSaver,
+                            screenOffAutoPauseMinutes = policyState.screenOffAutoPauseMinutes,
+                            onScreenOffAutoPauseMinutes = nodeViewModel::setScreenOffAutoPauseMinutes,
                         )
                         HorizontalDivider()
                         OutlinedButton(
@@ -751,6 +765,14 @@ private fun NodeScreen(
                                 canRestoreBackup = !nodeState.serviceActive,
                                 autoRestartOnCrash = policyState.autoRestartOnCrash,
                                 onAutoRestartOnCrash = nodeViewModel::setAutoRestartOnCrash,
+                                verboseCoreLogs = policyState.verboseCoreLogs,
+                                onVerboseCoreLogs = { enabled ->
+                                    val before = policyState.verboseCoreLogs
+                                    nodeViewModel.setVerboseCoreLogs(enabled)
+                                    if (enabled != before && networkNodeIsLive(nodeState.state, nodeState.mode)) {
+                                        pendingRestart = PendingRestart.LogLevel
+                                    }
+                                },
                                 restoreMessage = restoreMessage,
                                 onRestoreBackup = nodeViewModel::restoreBackup,
                             )
@@ -1043,6 +1065,24 @@ private fun NodeScreen(
                 changelogLine = null
             },
         )
+    }
+
+    if (changelogLine == null) {
+        recommendedLimitsPrompt?.let { (currentMin, currentMax) ->
+            ConnectionLimitsRecommendDialog(
+                currentMin = currentMin,
+                currentMax = currentMax,
+                onApply = {
+                    ConnectionLimitsRecommendation.markSeen(context)
+                    recommendedLimitsPrompt = null
+                    saveConnectionLimits(ConnectionLimits.DefaultMin, ConnectionLimits.DefaultMax)
+                },
+                onKeep = {
+                    ConnectionLimitsRecommendation.markSeen(context)
+                    recommendedLimitsPrompt = null
+                },
+            )
+        }
     }
 
     pendingRestart?.let { restart ->

@@ -224,6 +224,8 @@ internal fun DiagnosticsPanel(
     canRestoreBackup: Boolean,
     autoRestartOnCrash: Boolean,
     onAutoRestartOnCrash: (Boolean) -> Unit,
+    verboseCoreLogs: Boolean,
+    onVerboseCoreLogs: (Boolean) -> Unit,
     restoreMessage: String?,
     onRestoreBackup: () -> Unit,
 ) {
@@ -370,6 +372,15 @@ internal fun DiagnosticsPanel(
         ) {
             Text(stringResource(R.string.recent_logs))
         }
+        SettingsCheckbox(
+            checked = verboseCoreLogs,
+            label = stringResource(R.string.verbose_core_logs_label),
+            onCheckedChange = onVerboseCoreLogs,
+        )
+        Text(
+            stringResource(R.string.verbose_core_logs_hint),
+            style = MaterialTheme.typography.bodySmall,
+        )
         OutlinedButton(
             onClick = {
                 reportComment = presetServiceReportComment(appVersionName(context))

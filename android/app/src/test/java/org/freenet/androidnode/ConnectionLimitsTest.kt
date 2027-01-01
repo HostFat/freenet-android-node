@@ -349,18 +349,113 @@ class ConnectionLimitsTest {
     }
 
     @Test
-    fun defaultsAreTenAndTen() {
+    fun defaultsAreSixAndTwelveWithCpuSaversConfigured() {
         val state = NodePolicyState()
         assertEquals(NetworkDataPolicy.AnyValidated, state.networkData)
-        assertEquals(10, state.minConnections)
-        assertEquals(10, state.maxConnections)
+        assertEquals(6, state.minConnections)
+        assertEquals(12, state.maxConnections)
         assertEquals(false, state.autoRestartOnCrash)
         assertEquals(false, state.notifyConnected)
         assertEquals(false, state.notifyStopped)
         assertEquals(true, state.notifyUdpBusy)
         assertEquals(true, state.notifyUpdate)
-        assertEquals(10, ConnectionLimits.DefaultMin)
-        assertEquals(10, ConnectionLimits.DefaultMax)
+        assertEquals(true, state.screenOffBandwidthSaver)
+        assertEquals(0, state.screenOffAutoPauseMinutes)
+        assertEquals(false, state.verboseCoreLogs)
+        assertEquals(6, ConnectionLimits.DefaultMin)
+        assertEquals(12, ConnectionLimits.DefaultMax)
+    }
+
+    @Test
+    fun connectionLimitsRecommendationOnlyOffersOnExistingInstallWithHigherLimits() {
+        assertEquals(
+            true,
+            ConnectionLimitsRecommendation.shouldOffer(
+                alreadySeen = false,
+                isExistingInstall = true,
+                minConnections = 25,
+                maxConnections = 200,
+            ),
+        )
+        assertEquals(
+            true,
+            ConnectionLimitsRecommendation.shouldOffer(
+                alreadySeen = false,
+                isExistingInstall = true,
+                minConnections = 10,
+                maxConnections = 10,
+            ),
+        )
+        assertEquals(
+            false,
+            ConnectionLimitsRecommendation.shouldOffer(
+                alreadySeen = false,
+                isExistingInstall = true,
+                minConnections = 6,
+                maxConnections = 12,
+            ),
+        )
+        assertEquals(
+            false,
+            ConnectionLimitsRecommendation.shouldOffer(
+                alreadySeen = false,
+                isExistingInstall = true,
+                minConnections = 4,
+                maxConnections = 8,
+            ),
+        )
+        assertEquals(
+            false,
+            ConnectionLimitsRecommendation.shouldOffer(
+                alreadySeen = true,
+                isExistingInstall = true,
+                minConnections = 25,
+                maxConnections = 200,
+            ),
+        )
+        assertEquals(
+            false,
+            ConnectionLimitsRecommendation.shouldOffer(
+                alreadySeen = false,
+                isExistingInstall = false,
+                minConnections = 25,
+                maxConnections = 200,
+            ),
+        )
+    }
+
+    @Test
+    fun transientNetworkLossDeferralProtectsActiveNodeFromValidationBlips() {
+        val cellularValid = ConnectivitySnapshot(
+            available = true,
+            validated = true,
+            wifi = false,
+            metered = true,
+            vpn = false,
+            networkType = "Cellular",
+            activeNetwork = "cell-1",
+        )
+        val cellularUnvalidated = cellularValid.copy(validated = false)
+        assertEquals(
+            true,
+            shouldDeferTransientNetworkLoss(cellularValid, cellularUnvalidated, nodeActive = true),
+        )
+        assertEquals(
+            false,
+            shouldDeferTransientNetworkLoss(cellularValid, cellularUnvalidated, nodeActive = false),
+        )
+        assertEquals(
+            false,
+            shouldDeferTransientNetworkLoss(cellularUnvalidated, cellularValid, nodeActive = true),
+        )
+        assertEquals(
+            false,
+            shouldDeferTransientNetworkLoss(cellularValid, cellularValid, nodeActive = true),
+        )
+        assertEquals(
+            false,
+            shouldDeferTransientNetworkLoss(null, cellularUnvalidated, nodeActive = true),
+        )
     }
 
     @Test

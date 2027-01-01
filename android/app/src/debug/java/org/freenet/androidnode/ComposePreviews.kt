@@ -88,6 +88,8 @@ fun DiagnosticsPreview() {
                 canRestoreBackup = true,
                 autoRestartOnCrash = true,
                 onAutoRestartOnCrash = {},
+                verboseCoreLogs = false,
+                onVerboseCoreLogs = {},
                 restoreMessage = null,
                 onRestoreBackup = {},
                 onShowLogs = {},
