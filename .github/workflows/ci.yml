@@ -39,6 +39,10 @@ on:
         description: "Extra text for the GitHub release description"
         required: false
         default: ""
+      river_note:
+        description: "Optional short highlight appended to the River release announcement"
+        required: false
+        default: ""
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -987,4 +991,40 @@ jobs:
       (needs.release.result == 'success' || needs.release-prebuilt.result == 'success')
     steps:
       - name: Run the River announcement script
-        run: /home/ubuntu/.config/unofficial-android/announce.sh
+        env:
+          RELEASE_VERSION: ${{ github.event.inputs.release_version }}
+          RIVER_NOTE: ${{ github.event.inputs.river_note }}
+        run: |
+          set -euo pipefail
+          if [[ -n "${RIVER_NOTE:-}" ]]; then
+            (
+              DIR=/home/ubuntu/.config/unofficial-android
+              exec 9>"$DIR/lock"
+              flock -w 30 9 || exit 0
+              export PATH="/home/ubuntu/.cargo/bin:${PATH}"
+              export RIVERCTL_NO_VERSION_CHECK=1
+              TAG="v${RELEASE_VERSION}"
+              ROOM=$(tr -d '[:space:]' < "$DIR/room-owner")
+              RIVER_LAST=$(if [[ -f "$DIR/last-tag" ]]; then tr -d '[:space:]' < "$DIR/last-tag"; fi)
+              if [[ "$TAG" != "$RIVER_LAST" ]]; then
+                MSG="New unofficial freenet android release https://github.com/HostFat/freenet-android-node/releases/tag/${TAG} — ${RIVER_NOTE}"
+                send_out=$(mktemp)
+                if riverctl --config-dir "$DIR/river" --no-version-check message send "$ROOM" "$MSG" >"$send_out" 2>&1; then
+                  cat "$send_out" >> "$DIR/announce.log"
+                  if ! grep -E -q "Error:|NEWER than this riverctl" "$send_out"; then
+                    list=$(mktemp)
+                    if riverctl --config-dir "$DIR/river" --no-version-check message list -l 40 "$ROOM" >"$list" 2>>"$DIR/announce.log" && grep -F "$MSG" "$list" >/dev/null; then
+                      printf '%s\n' "$TAG" > "$DIR/last-tag"
+                      echo "$(date -Is) announced $TAG on River with note" >> "$DIR/announce.log"
+                      echo "Announced $TAG on River with note"
+                    fi
+                    rm -f "$list"
+                  fi
+                else
+                  cat "$send_out" >> "$DIR/announce.log"
+                fi
+                rm -f "$send_out"
+              fi
+            )
+          fi
+          /home/ubuntu/.config/unofficial-android/announce.sh
